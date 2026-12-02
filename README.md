@@ -27,7 +27,7 @@ A fast, lightweight, 100% client-side **Inspector & Cleaner** that detects and l
 
 ### Detected AI Traces
 - **C2PA / Content Credentials** (OpenAI ChatGPT/DALL-E/Sora, Adobe Firefly, Google Veo/Imagen, etc.)
-- **IPTC `DigitalSourceType`** (`trainedAlgorithmicMedia`, `compositeWithTrainedAlgorithmicMedia`, `algorithmicMedia`, `compositeSynthetic` — both attribute and `rdf:resource` XMP syntax)
+- **IPTC `DigitalSourceType`** (`trainedAlgorithmicMedia`, `compositeWithTrainedAlgorithmicMedia`, `algorithmicMedia`, `compositeSynthetic` - both attribute and `rdf:resource` XMP syntax)
 - **Generator Prompts & Workflows** (ComfyUI `prompt`/`workflow`/VHS JSON, Stable Diffusion A1111/Forge `parameters` and EXIF `UserComment`, Midjourney, NovelAI, InvokeAI, Runway, Kling, Luma, Pika, Hailuo, Flux, Ideogram)
 
 ---

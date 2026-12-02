@@ -324,7 +324,7 @@ export function mountApp(root: HTMLElement): void {
   dropzone.setAttribute('role', 'button');
   dropzone.setAttribute('aria-label', 'Drop or choose PNG, JPEG, WebP, MP4, or MOV files');
   dropzone.appendChild(
-    el('p', 'dropzone-title', 'Drop images or videos (PNG, JPEG, WebP, MP4, MOV) — or click to browse'),
+    el('p', 'dropzone-title', 'Drop images or videos (PNG, JPEG, WebP, MP4, MOV) - or click to browse'),
   );
   const sub = el('p', 'dropzone-sub');
   sub.append('Or paste images with ');

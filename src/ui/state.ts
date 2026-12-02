@@ -77,7 +77,7 @@ export class AppStore {
 
     for (const file of files) {
       const name = file.name || 'pasted-media';
-      // Real browser File/Blob supports slice() — wrap lazily without reading whole file into RAM
+      // Real browser File/Blob supports slice() - wrap lazily without reading whole file into RAM
       if (typeof file.slice === 'function') {
         entries.push({
           name,

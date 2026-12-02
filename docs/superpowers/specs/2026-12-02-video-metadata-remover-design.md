@@ -1,15 +1,15 @@
-# AI Video Metadata Remover (MP4 & MOV) — Design Document
+# AI Video Metadata Remover (MP4 & MOV) - Design Document
 
 **Date:** 2026-12-02  
 **Project Directory:** `C:\Users\irham\Documents\Portofolio\ai-metadata-remover`  
 **Status:** Approved  
-**Builds On:** `docs/superpowers/specs/2026-12-02-ai-metadata-cleaner-design.md` (PurePixel v1 — PNG, JPEG, WebP)
+**Builds On:** `docs/superpowers/specs/2026-12-02-ai-metadata-cleaner-design.md` (PurePixel v1 - PNG, JPEG, WebP)
 
 ---
 
 ## 1. Intent & Why
 
-PurePixel v1 inspects and losslessly strips AI-generation metadata from images (PNG, JPEG, WebP). Users generating AI videos (OpenAI Sora, Google Veo, Adobe Firefly Video, Runway, Kling, Luma, Pika, Hailuo, ComfyUI/Wan/Hunyuan) face the same problem: platforms and detectors read embedded container metadata—especially **C2PA Content Credentials**, **XMP / IPTC `DigitalSourceType`**, and **QuickTime/MP4 `udta`/`meta` tags** (encoder strings, ComfyUI workflow JSON, generator keys)—to flag videos as AI-generated.
+PurePixel v1 inspects and losslessly strips AI-generation metadata from images (PNG, JPEG, WebP). Users generating AI videos (OpenAI Sora, Google Veo, Adobe Firefly Video, Runway, Kling, Luma, Pika, Hailuo, ComfyUI/Wan/Hunyuan) face the same problem: platforms and detectors read embedded container metadata - especially **C2PA Content Credentials**, **XMP / IPTC `DigitalSourceType`**, and **QuickTime/MP4 `udta`/`meta` tags** (encoder strings, ComfyUI workflow JSON, generator keys) - to flag videos as AI-generated.
 
 This feature extends PurePixel with **lossless, zero-dependency, 100% client-side MP4 & MOV metadata inspection and removal** in the same unified dropzone, without shipping `ffmpeg.wasm` (~30 MB) and without re-encoding video or audio streams.
 
@@ -20,7 +20,7 @@ This feature extends PurePixel with **lossless, zero-dependency, 100% client-sid
 ### Goals
 - **100% Lossless Media Preservation:** Never decode or re-encode video/audio streams (`mdat`). Media payload bytes remain bit-for-bit identical.
 - **Format Coverage (Video v1):** **MP4** and **MOV** (ISO Base Media File Format / ISOBMFF), detected via binary `ftyp` magic bytes (distinguishing `qt  ` brand as `mov`, other ISO brands as `mp4`).
-- **Fast & Memory-Safe on Large Clips:** Use random-access `Blob.slice()` reading and zero-copy `Blob` part assembly so inspecting and cleaning 50–300 MB AI video clips only loads metadata/header boxes into JS memory—never duplicating `mdat` in JS heap.
+- **Fast & Memory-Safe on Large Clips:** Use random-access `Blob.slice()` reading and zero-copy `Blob` part assembly so inspecting and cleaning 50–300 MB AI video clips only loads metadata/header boxes into JS memory - never duplicating `mdat` in JS heap.
 - **Zero Runtime Dependencies & Tiny Footprint:** Pure TypeScript ISOBMFF parser/rebuilder keeping `dependencies: {}` and total app bundle `< 30 KB` gzipped (well under PurePixel's 35 KB ceiling).
 - **AI-Aware Video Inspection:** Detect and classify **AI Traces** vs **Other Metadata**, reusing existing `parseC2pa`, `parseXmp`, and `classifier.ts` (extended with video AI generator signatures: Sora, Veo, Kling, Luma, Pika, Hailuo, Minimax, Wan, Hunyuan, Runway, Firefly, ComfyUI).
 - **Playback-Safe Offset Relocation:**
@@ -53,11 +53,11 @@ Three viable approaches were evaluated:
 
 | Approach | Summary | Trade-offs |
 |---|---|---|
-| **1. Pure TS ISOBMFF Engine — Rebuild `moov` + Relocate `stco`/`co64` + Zero-Copy `Blob.slice()`** *(Chosen)* | Custom zero-dep ISOBMFF box parser/rebuilder with `ByteSource` slice I/O, exact `stco`/`co64` relocation for standard MP4/MOV, automatic `free`-box fallback for fragmented MP4 (`moof`), and `Blob`-part zero-copy `mdat` assembly. | Zero runtime deps (+~6–8 KB gzip), files genuinely shrink with no dead `free` padding, instant & low-RAM on large clips, 100% bit-for-bit `mdat` preservation. Requires careful binary box-tree & offset relocation tests. |
+| **1. Pure TS ISOBMFF Engine - Rebuild `moov` + Relocate `stco`/`co64` + Zero-Copy `Blob.slice()`** *(Chosen)* | Custom zero-dep ISOBMFF box parser/rebuilder with `ByteSource` slice I/O, exact `stco`/`co64` relocation for standard MP4/MOV, automatic `free`-box fallback for fragmented MP4 (`moof`), and `Blob`-part zero-copy `mdat` assembly. | Zero runtime deps (+~6–8 KB gzip), files genuinely shrink with no dead `free` padding, instant & low-RAM on large clips, 100% bit-for-bit `mdat` preservation. Requires careful binary box-tree & offset relocation tests. |
 | **2. Pure TS In-Place `free`-Box Zero-Fill Only** | Overwrite every stripped metadata box in place with a same-sized zero-filled `free` box. | Simpler code and zero offset shift, but output file size never shrinks and leaves large empty `free` boxes behind. |
 | **3. `mp4box.js` Library + Custom AI Classifier** | Use npm `mp4box` (~50 KB gzip) for box parsing/remuxing plus custom C2PA/XMP/ComfyUI inspection. | Breaks zero-runtime-dep constraint, triples bundle size (~70+ KB gzip), and still needs custom AI metadata parsers. |
 
-**Selected Approach:** **Approach 1** — approved by user.
+**Selected Approach:** **Approach 1** - approved by user.
 
 ---
 
@@ -96,10 +96,10 @@ export interface ByteSource {
   - `format: MediaFormat`
   - `mediaKind: MediaKind`
   - `output: Uint8Array` (for images; for videos or large outputs provide `outputBlob: Blob` on `CleanResult` so video output never forces `mdat` into a contiguous `Uint8Array`! Images also populate `outputBlob` cleanly, while keeping `output?: Uint8Array` optional or populated for images and small `MemoryByteSource` callers).
-  - Wait — let's make this crystal clear for all callers:
+  - Wait - let's make this crystal clear for all callers:
     - `outputBlob: Blob` is ALWAYS present on `CleanResult` (zero-copy `Blob` for video, `Blob` wrapping `Uint8Array` for images).
     - `output?: Uint8Array` is populated for images (and when cleaning via `cleanImage(bytes, ...)`), while `cleanMedia(source, ...)` returns `CleanResult` with `outputBlob: Blob` (and `output: Uint8Array` when `source` is `MemoryByteSource` or an image). Existing `cleanImage(bytes, options, originalName?)` keeps its exact signature and return contract so zero existing image tests break!
-- **ISOBMFF Magic-Byte Detection (`detectFormat`):** *(Resolved from builder check — our call)*
+- **ISOBMFF Magic-Byte Detection (`detectFormat`):** *(Resolved from builder check - our call)*
   - Requires `bytes.length >= 16`, bytes `4..7 === 'ftyp'`, and valid box size (`size >= 16` or `size === 1` with valid `largesize >= 24`).
   - Read major brand (bytes `8..11`, or `16..19` if `largesize`) and compatible brands (remaining 4-byte entries inside `ftyp`, up to 64 bytes read).
   - **Explicitly reject non-video ISOBMFF major brands** (`'heic'`, `'heix'`, `'hevc'`, `'hevx'`, `'heim'`, `'heis'`, `'mif1'`, `'msf1'`, `'avif'`, `'avis'`, `'M4A '`, `'M4B '`, `'M4P '`, `'jp2 '`, `'jpx '`, `'crx '`) by returning `null` so they fail cleanly as `UNSUPPORTED_FORMAT` (never misparsed as MP4 or corrupting animated AVIF `avis`).
@@ -173,13 +173,13 @@ Keep existing synchronous `buildZip(entries: ZipEntryInput[]): Uint8Array` untou
 - `export async function buildZipBlob(entries: ZipBlobEntryInput[]): Promise<Blob>;`
   - Streams CRC-32 calculation in 4 MB slices for `Blob` entries (zero full-file heap copy).
   - Returns `new Blob([...localHeadersAndBlobParts, ...centralDirParts, eocd], { type: 'application/zip' })` using STORE (`method 0`) and the same filename deduplication.
-  - **4 GiB 32-bit ZIP Guard *(Resolved from builder check — our call)*:** Before building, validate that no single entry and no total archive offset exceeds `0xffffffff` (~4 GiB) and `entries.length <= 65535`; if exceeded, throw a clear `Error` (surfaced in the UI toolbar as a concise notice advising the user to download large videos individually rather than shipping ZIP64 bloat).
+  - **4 GiB 32-bit ZIP Guard *(Resolved from builder check - our call)*:** Before building, validate that no single entry and no total archive offset exceeds `0xffffffff` (~4 GiB) and `entries.length <= 65535`; if exceeded, throw a clear `Error` (surfaced in the UI toolbar as a concise notice advising the user to download large videos individually rather than shipping ZIP64 bloat).
 
 ### 4.7 Unified UI & State Updates (`src/ui/state.ts`, `src/ui/app.ts`, `src/ui/styles.css`)
 
 - `FileItem` stores `source: ByteSource` (wrapping the dropped `File` via `BlobByteSource` without calling `file.arrayBuffer()` upfront! For unreadable/folder `File` entries, `source.sliceBytes(0, 16)` rejects and is caught per-item in `inspectAndMaybeAutoClean`, preserving full batch isolation!).
 - `fileInput.accept = 'image/png,image/jpeg,image/webp,video/mp4,video/quicktime,.mp4,.mov'`.
-- Video thumbnail in `.thumb`: render a muted `<video src="..." preload="metadata" muted playsinline>` (with `pointer-events: none; object-fit: cover`) showing the first frame—clean fallback badge `MP4`/`MOV` if browser cannot render codec.
+- Video thumbnail in `.thumb`: render a muted `<video src="..." preload="metadata" muted playsinline>` (with `pointer-events: none; object-fit: cover`) showing the first frame - clean fallback badge `MP4`/`MOV` if browser cannot render codec.
 - Meta line for video: `MP4 · 1280×720 · 0:08 · 14.2 MB`.
 - Proof line: `Media streams 100% identical` for video, `Pixels 100% identical` for image.
 - `setKeepIccProfile(value)` only resets `status` from `'cleaned'` → `'ready'` for items where `item.report?.mediaKind === 'image'`.
@@ -203,8 +203,8 @@ Keep existing synchronous `buildZip(entries: ZipEntryInput[]): Uint8Array` untou
   - Verify `buildZipBlob` packs mixed `Uint8Array` + `Blob` entries with accurate CRC-32 and valid ZIP structure.
   - Verify `AppStore` handles mixed image + video batches, isolates folder/unreadable files, and does NOT invalidate cleaned videos when `keepIccProfile` toggles.
 - **Build & Bundle Budget Verification:**
-  - `npm test` — all existing image tests (32) + new video/ZIP/state tests pass.
-  - `npm run build` — zero TypeScript errors, total gzipped bundle `< 30 KB` (under the 35 KB ceiling).
+  - `npm test` - all existing image tests (32) + new video/ZIP/state tests pass.
+  - `npm run build` - zero TypeScript errors, total gzipped bundle `< 30 KB` (under the 35 KB ceiling).
 
 ---
 

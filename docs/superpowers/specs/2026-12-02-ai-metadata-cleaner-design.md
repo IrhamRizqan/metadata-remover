@@ -1,4 +1,4 @@
-# AI Image Metadata Cleaner — Design Document
+# AI Image Metadata Cleaner - Design Document
 
 **Date:** 2026-12-02  
 **Project Directory:** `C:\Users\irham\Documents\Portofolio\ai-metadata-remover`  
@@ -8,7 +8,7 @@
 
 ## 1. Intent & Why
 
-Users generating images with AI tools (ChatGPT/DALL-E, Midjourney, Stable Diffusion, ComfyUI, Adobe Firefly, etc.) often want to strip embedded AI-origin metadata so their images are not automatically flagged as "AI-generated" by platforms or metadata scanners—**without losing any image quality**.
+Users generating images with AI tools (ChatGPT/DALL-E, Midjourney, Stable Diffusion, ComfyUI, Adobe Firefly, etc.) often want to strip embedded AI-origin metadata so their images are not automatically flagged as "AI-generated" by platforms or metadata scanners - **without losing any image quality**.
 
 Existing web tools either upload images to a backend server (slow, privacy-invasive, hosting cost), re-encode images through HTML `<canvas>` (lossy quality degradation and file bloat), or ship heavy WASM/framework bundles.
 
@@ -56,11 +56,11 @@ Three viable client-side approaches were evaluated:
 
 | Approach | Summary | Trade-offs |
 |---|---|---|
-| **1. Pure TypeScript + Vite (Custom Zero-Dep Binary Engine)** *(Chosen)* | Static app with vanilla TS/CSS UI, custom binary parser/stripper on `Uint8Array`/`DataView` for PNG/JPEG/WebP, custom AI/EXIF/XMP/IPTC/C2PA reader, and store-only ZIP writer. Zero runtime deps. | Ultra-lightweight (~20–30 KB gzipped), instant load & ms processing, full control over C2PA/ComfyUI/SD/IPTC detection, easy to deploy anywhere. UI state management is manual DOM TS—ideal for a focused 1-screen utility, slightly more manual if expanded to a multi-page app later. |
+| **1. Pure TypeScript + Vite (Custom Zero-Dep Binary Engine)** *(Chosen)* | Static app with vanilla TS/CSS UI, custom binary parser/stripper on `Uint8Array`/`DataView` for PNG/JPEG/WebP, custom AI/EXIF/XMP/IPTC/C2PA reader, and store-only ZIP writer. Zero runtime deps. | Ultra-lightweight (~20–30 KB gzipped), instant load & ms processing, full control over C2PA/ComfyUI/SD/IPTC detection, easy to deploy anywhere. UI state management is manual DOM TS - ideal for a focused 1-screen utility, slightly more manual if expanded to a multi-page app later. |
 | **2. Preact/React + Vite + Custom Stripper + `exifr`** | Framework UI + `exifr` for EXIF/IPTC/XMP decoding, paired with custom binary stripper (since `exifr` is read-only) and additional custom parsers for C2PA & PNG chunks. | Familiar component model and broader obscure-EXIF tag coverage out of the box, at the cost of a larger bundle (~60–150 KB gzipped) and third-party runtime dependencies. |
 | **3. Rust + WebAssembly + Minimal UI** | Binary parser/stripper compiled from Rust to `.wasm` running in a Web Worker. | Great memory consistency for hundreds of 50 MB+ files, but heavy build toolchain (Rust + `wasm-pack`), larger initial `.wasm` payload (~150–300 KB), and overkill since chunk stripping slices buffers without decoding pixels. |
 
-**Selected Approach:** **Approach 1 (Pure TypeScript + Vite, Custom Zero-Dependency Binary Engine)** — approved by user for maximum speed, minimal footprint, and direct control over AI-specific metadata formats.
+**Selected Approach:** **Approach 1 (Pure TypeScript + Vite, Custom Zero-Dependency Binary Engine)** - approved by user for maximum speed, minimal footprint, and direct control over AI-specific metadata formats.
 
 ---
 
@@ -78,13 +78,13 @@ Unsupported or truncated/malformed files MUST fail gracefully per-file with a cl
 #### PNG (`src/core/png.ts`)
 - **Structure:** 8-byte signature followed by sequential `[4-byte length][4-byte type][data][4-byte CRC]` chunks ending at `IEND`.
 - **Inspect:**
-  - `caBX` — C2PA Content Credentials (extract JUMBF/CBOR readable claim generator / tool markers).
-  - `tEXt` — Latin-1 `keyword\0text`.
-  - `zTXt` — `keyword\0compressionMethod(0) + zlib-compressed text` (decompress asynchronously using browser/Node `DecompressionStream('deflate')`).
-  - `iTXt` — `keyword\0compressionFlag\0compressionMethod\0languageTag\0translatedKeyword\0text` (decompress when `compressionFlag === 1`; also detect `XML:com.adobe.xmp` for XMP parsing).
-  - `eXIf` — raw TIFF/EXIF header (pass to EXIF parser).
-  - `tIME` — modification timestamp metadata.
-  - `iCCP` — ICC color profile (record presence/profile name so UI knows ICC exists, separate from stripped metadata).
+  - `caBX` - C2PA Content Credentials (extract JUMBF/CBOR readable claim generator / tool markers).
+  - `tEXt` - Latin-1 `keyword\0text`.
+  - `zTXt` - `keyword\0compressionMethod(0) + zlib-compressed text` (decompress asynchronously using browser/Node `DecompressionStream('deflate')`).
+  - `iTXt` - `keyword\0compressionFlag\0compressionMethod\0languageTag\0translatedKeyword\0text` (decompress when `compressionFlag === 1`; also detect `XML:com.adobe.xmp` for XMP parsing).
+  - `eXIf` - raw TIFF/EXIF header (pass to EXIF parser).
+  - `tIME` - modification timestamp metadata.
+  - `iCCP` - ICC color profile (record presence/profile name so UI knows ICC exists, separate from stripped metadata).
 - **Strip (Lossless):**
   - **Keep verbatim** (preserving original chunk bytes & CRC): `IHDR`, `PLTE`, `IDAT`, `IEND`, `tRNS`, `cHRM`, `gAMA`, `sBIT`, `sRGB`, `pHYs`, `bKGD`, `hIST`, and APNG animation chunks (`acTL`, `fcTL`, `fdAT`).
   - **Keep conditionally:** `iCCP` kept iff `options.keepIccProfile === true` (default `true`).
@@ -102,12 +102,12 @@ Unsupported or truncated/malformed files MUST fail gracefully per-file with a cl
   - `APP2` (`0xFFE2`):
     - Starts with `ICC_PROFILE\0` → record ICC profile presence (may span multiple `APP2` chunks).
     - Other `APP2` payloads (e.g., MPF, FlashPix) → record as metadata.
-  - `APP11` (`0xFFEB`): JUMBF / C2PA box — inspect for C2PA signatures (`c2pa`, `jumb`, `c2ma`, claim generator strings). Note: C2PA in JPEG can span multiple `APP11` segments; detect and report cleanly as a single logical C2PA finding (with segment count/bytes).
+  - `APP11` (`0xFFEB`): JUMBF / C2PA box - inspect for C2PA signatures (`c2pa`, `jumb`, `c2ma`, claim generator strings). Note: C2PA in JPEG can span multiple `APP11` segments; detect and report cleanly as a single logical C2PA finding (with segment count/bytes).
   - `APP13` (`0xFFED`): `Photoshop 3.0\0` → parse 8BIM resource blocks, especially `0x0404` (IPTC-IIM records: DigitalSourceType, Credit, Source, Caption/Abstract, By-line, etc.).
   - `COM` (`0xFFFE`): JPEG comment text.
   - `APP12`, `APP3`–`APP10`, `APP15`: record as other metadata if present.
 - **Strip (Lossless):**
-  - **Keep verbatim:** `SOI`, `APP0` (`0xFFE0`, JFIF/JFXX—keep `JFIF\0` standard header), `APP14` (`0xFFEE`, Adobe color transform—critical for CMYK/YCCK JPEGs), `DQT`, `DHT`, `DRI`, all `SOF*` (`0xFFC0`–`0xFFCF` excluding DHT/DAC/JPG), `DAC`, `SOS` + entropy scan data, `EOI`.
+  - **Keep verbatim:** `SOI`, `APP0` (`0xFFE0`, JFIF/JFXX - keep `JFIF\0` standard header), `APP14` (`0xFFEE`, Adobe color transform - critical for CMYK/YCCK JPEGs), `DQT`, `DHT`, `DRI`, all `SOF*` (`0xFFC0`–`0xFFCF` excluding DHT/DAC/JPG), `DAC`, `SOS` + entropy scan data, `EOI`.
   - **Keep conditionally:** `APP2` segments starting with `ICC_PROFILE\0` iff `options.keepIccProfile === true`.
   - **Strip:** `APP1`, non-ICC `APP2`, `APP3`–`APP13`, `APP15`, `COM`, and any trailing bytes after `EOI`.
 - **Lossless Proof Digest:** Hash/compare concatenated `SOS` entropy scan payloads before and after; must match 100%.
@@ -151,7 +151,7 @@ Every detected metadata item produces a structured `MetadataEntry`:
 3. **Known AI Generator PNG Text Chunks:** keywords `parameters`, `prompt`, `workflow`, `sd-metadata`, `invokeai_metadata`, `Dream`, `Generation_data`, `Comment`/`Software`/`Source` with NovelAI/ComfyUI/Midjourney/A1111/Forge/SwarmUI/Fooocus patterns, or Midjourney's `Description` + `Author`/`Job ID`.
 4. **Known AI Generator Signatures in EXIF/XMP/IPTC/Comments:** case-insensitive match against known AI tools/markers in `Software`, `CreatorTool`, `Credit`, `UserComment`, `ImageDescription`, `Description`, `Artist`, `Comment` (e.g., `openai`, `dall-e`, `chatgpt`, `midjourney`, `stable diffusion`, `automatic1111`, `comfyui`, `adobe firefly`, `firefly`, `imagen`, `google ai`, `made with google ai`, `gemini`, `flux`, `ideogram`, `leonardo`, `runway`, `invokeai`, `novelai`, `recraft`, `bing image creator`, `c2pa`, `trainedAlgorithmicMedia`, `ai generated`, `ai-generated`).
 
-All other metadata (camera Make/Model, DateTime, GPS, generic XMP, PNG `tIME`, non-AI comments, trailing bytes) is classified as `category: 'other'`—and is **also stripped** during cleaning so the output file is completely clean.
+All other metadata (camera Make/Model, DateTime, GPS, generic XMP, PNG `tIME`, non-AI comments, trailing bytes) is classified as `category: 'other'` - and is **also stripped** during cleaning so the output file is completely clean.
 
 ---
 
@@ -177,7 +177,7 @@ All other metadata (camera Make/Model, DateTime, GPS, generic XMP, PNG `tIME`, n
     - **Before clean:**
       - Prominent **AI Traces (N)** badges (distinct warning/amber-red accent) + **Other Metadata (M)** badges (neutral accent), or **"Already clean"** badge if 0 strippable metadata found.
       - Optional subtle badge if ICC color profile is present ("ICC profile preserved").
-      - Optional warning banner if JPEG EXIF Orientation != 1 ("EXIF orientation terdeteksi — rotasi tampilan dapat berubah setelah strip").
+      - Optional warning banner if JPEG EXIF Orientation != 1 ("EXIF orientation terdeteksi - rotasi tampilan dapat berubah setelah strip").
       - Collapsible **"Inspect metadata"** drawer showing grouped `AI Traces` and `Other Metadata` with source location, byte size, and readable raw content (with copy button for long text like prompts).
       - Action button: **Clean & Download** (cleans, verifies, and downloads in 1 click) + secondary **Clean** or direct re-download once cleaned.
     - **After clean:**
@@ -187,7 +187,7 @@ All other metadata (camera Make/Model, DateTime, GPS, generic XMP, PNG `tIME`, n
       - **Download** button (uses `<stem>-clean.<ext>`).
   - **Footer Note:** Short, transparent 1-line note explaining that cleaning runs 100% locally in the browser and removes container metadata (C2PA, IPTC, EXIF, XMP, PNG prompts) losslessly, while invisible pixel-embedded watermarks (e.g., SynthID) are not affected.
 
-**UI Language (Builder Call):** Default UI copy in **English** (short, clean technical labels like *Drop images*, *AI Traces*, *Clean & Download*, *Keep ICC color profile*) since standard metadata/utility terminology is universally clearer in English—or Indonesian if preferred by the user (flagged in handoff for user confirmation).
+**UI Language (Builder Call):** Default UI copy in **English** (short, clean technical labels like *Drop images*, *AI Traces*, *Clean & Download*, *Keep ICC color profile*) since standard metadata/utility terminology is universally clearer in English - or Indonesian if preferred by the user (flagged in handoff for user confirmation).
 
 ---
 
@@ -249,7 +249,7 @@ ai-metadata-cleaner/
 
 ## 7. What's Left to the Builder
 
-- Visual design specifics (exact palette, typography, spacing, dark/light theme choice) — keep it crisp, modern, restrained, and responsive across desktop & mobile.
+- Visual design specifics (exact palette, typography, spacing, dark/light theme choice) - keep it crisp, modern, restrained, and responsive across desktop & mobile.
 - Exact internal helper decomposition and TypeScript utility ergonomics within `src/core/` and `src/ui/`.
 - Exact test fixture contents and additional edge-case tests (e.g., malformed chunks, very large batch responsiveness, duplicate filenames).
 - Handling large batches smoothly in the UI (e.g., yielding to the event loop between files via `setTimeout(0)` / `requestAnimationFrame` if needed so the browser stays responsive).

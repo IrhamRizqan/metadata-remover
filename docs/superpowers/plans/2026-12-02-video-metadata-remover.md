@@ -23,11 +23,11 @@
 
 ## Review Focus
 
-1. **Non-video ISOBMFF `ftyp` files (HEIC, AVIF, animated AVIF `avis`, M4A, JP2)** — must return `null` from `detectFormat` (`UNSUPPORTED_FORMAT`) even when listing `isom`/`mif1` in compatible brands, never misparsed as MP4 or corrupting `avis`. *(Pinned in Task 1)*
-2. **`moov`-first (fast-start) MP4 with `stco` AND 64-bit `co64` chunk offsets** — stripping `uuid`/`udta`/`meta` before `mdat` shrinks `moov` and shifts `mdat` earlier; every `stco`/`co64` offset must be relocated by the exact negative byte delta so every offset still points to the exact same payload bytes inside `mdat`. *(Pinned in Task 3)*
-3. **QuickTime `.mov` non-FullBox `meta` + `mdta` `keys`/`ilst` + ComfyUI JSON in `©cmt`** — `.mov` files often omit the 4-byte version/flags header inside `meta` and store AI tool tags under `mdta` `keys` (`com.apple.quicktime.software`, `com.openai.sora`) or raw workflow JSON in `©cmt`. *(Pinned in Task 2 & Task 3)*
-4. **Fragmented MP4 (`moof` + `mdat`) with pre-fragment and post-fragment metadata** — pre-fragment stripped boxes must become same-size zero-filled `free` boxes (0 byte shift on `moof`/`mdat`), while post-fragment metadata & trailing bytes are removed cleanly; re-inspection proves `0 metadata remaining` and identical `mdat` digest. *(Pinned in Task 3)*
-5. **Mixed image + video batches, ICC toggle isolation, and 4 GiB ZIP guard** — toggling `Keep ICC color profile` invalidates cleaned images only (not cleaned videos), unreadable/folder `File` entries isolate cleanly via lazy `BlobByteSource` reads, and exceeding 4 GiB in `buildZipBlob` rejects cleanly without overflowing uint32. *(Pinned in Task 4 & Task 5)*
+1. **Non-video ISOBMFF `ftyp` files (HEIC, AVIF, animated AVIF `avis`, M4A, JP2)** - must return `null` from `detectFormat` (`UNSUPPORTED_FORMAT`) even when listing `isom`/`mif1` in compatible brands, never misparsed as MP4 or corrupting `avis`. *(Pinned in Task 1)*
+2. **`moov`-first (fast-start) MP4 with `stco` AND 64-bit `co64` chunk offsets** - stripping `uuid`/`udta`/`meta` before `mdat` shrinks `moov` and shifts `mdat` earlier; every `stco`/`co64` offset must be relocated by the exact negative byte delta so every offset still points to the exact same payload bytes inside `mdat`. *(Pinned in Task 3)*
+3. **QuickTime `.mov` non-FullBox `meta` + `mdta` `keys`/`ilst` + ComfyUI JSON in `©cmt`** - `.mov` files often omit the 4-byte version/flags header inside `meta` and store AI tool tags under `mdta` `keys` (`com.apple.quicktime.software`, `com.openai.sora`) or raw workflow JSON in `©cmt`. *(Pinned in Task 2 & Task 3)*
+4. **Fragmented MP4 (`moof` + `mdat`) with pre-fragment and post-fragment metadata** - pre-fragment stripped boxes must become same-size zero-filled `free` boxes (0 byte shift on `moof`/`mdat`), while post-fragment metadata & trailing bytes are removed cleanly; re-inspection proves `0 metadata remaining` and identical `mdat` digest. *(Pinned in Task 3)*
+5. **Mixed image + video batches, ICC toggle isolation, and 4 GiB ZIP guard** - toggling `Keep ICC color profile` invalidates cleaned images only (not cleaned videos), unreadable/folder `File` entries isolate cleanly via lazy `BlobByteSource` reads, and exceeding 4 GiB in `buildZipBlob` rejects cleanly without overflowing uint32. *(Pinned in Task 4 & Task 5)*
 
 ---
 

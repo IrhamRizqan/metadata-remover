@@ -105,7 +105,7 @@ function parseJpegStructure(bytes: Uint8Array): { parts: JpegPart[]; trailingByt
         }
         const nextByte = bytes[ffEnd];
         if (nextByte === 0x00 || (nextByte >= 0xd0 && nextByte <= 0xd7)) {
-          // Byte-stuffed 0xFF 0x00 or restart marker RST0..RST7 — still inside entropy scan
+          // Byte-stuffed 0xFF 0x00 or restart marker RST0..RST7 - still inside entropy scan
           scanPos = ffEnd + 1;
           continue;
         }
