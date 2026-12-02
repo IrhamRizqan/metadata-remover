@@ -2,7 +2,7 @@
 
 **Live:** https://metadataremover.my.id
 
-A fast, lightweight, 100% client-side **Inspector & Cleaner** that detects and losslessly removes AI-generation metadata from **PNG, JPEG, WebP, MP4, and MOV** files directly in the browser—without uploading files, without re-encoding pixels or video/audio streams, and with **zero runtime dependencies** (~23.4 KB gzipped total).
+A fast, lightweight, 100% client-side **Inspector & Cleaner** that detects and losslessly removes AI-generation metadata from **PNG, JPEG, WebP, MP4, and MOV** files directly in the browser without uploading files, without re-encoding pixels or video/audio streams, and with **zero runtime dependencies** (~23.4 KB gzipped total).
 
 ---
 
