@@ -4,7 +4,9 @@ import { ImageParseError } from '../src/core/types';
 import { asciiBytes, buildMinimalTiffExif, buildPngFixture, concatBytes } from './fixtures';
 
 async function deflateBytes(input: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([input]).stream().pipeThrough(new CompressionStream('deflate'));
+  const copy = new Uint8Array(input.byteLength);
+  copy.set(input);
+  const stream = new Blob([copy]).stream().pipeThrough(new CompressionStream('deflate'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 

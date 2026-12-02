@@ -1,0 +1,462 @@
+import { formatToMime } from '../core/detect';
+import type { MetadataEntry } from '../core/types';
+import { buildZip } from '../core/zip';
+import { AppStore, type FileItem } from './state';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function triggerDownload(bytes: Uint8Array, fileName: string, mime: string): void {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderEntryList(title: string, entries: MetadataEntry[]): HTMLElement {
+  const group = el('div');
+  group.appendChild(el('h4', 'drawer-group-title', title));
+  const list = el('div', 'entry-list');
+
+  for (const entry of entries) {
+    const item = el('div', 'entry-item');
+    const head = el('div', 'entry-head');
+    head.appendChild(el('span', 'entry-label', entry.label));
+    head.appendChild(el('span', 'entry-source', `${entry.source} · ${formatBytes(entry.byteSize)}`));
+    item.appendChild(head);
+
+    const raw = el('pre', 'entry-raw', entry.rawValue);
+    item.appendChild(raw);
+
+    if (entry.rawValue.length > 0 && typeof navigator !== 'undefined' && navigator.clipboard) {
+      const foot = el('div', 'entry-foot');
+      const copyBtn = el('button', 'btn btn-xs', 'Copy');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', () => {
+        navigator.clipboard.writeText(entry.rawValue).then(
+          () => {
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => {
+              copyBtn.textContent = 'Copy';
+            }, 1200);
+          },
+          () => {},
+        );
+      });
+      foot.appendChild(copyBtn);
+      item.appendChild(foot);
+    }
+
+    list.appendChild(item);
+  }
+
+  group.appendChild(list);
+  return group;
+}
+
+function renderCard(item: FileItem, store: AppStore): HTMLElement {
+  const card = el('article', 'card');
+  const main = el('div', 'card-main');
+
+  // Thumbnail
+  const thumb = el('div', 'thumb');
+  if (item.previewUrl) {
+    const img = document.createElement('img');
+    img.src = item.previewUrl;
+    img.alt = item.fileName;
+    thumb.appendChild(img);
+  } else {
+    thumb.textContent = item.status === 'error' ? 'ERR' : '...';
+  }
+  main.appendChild(thumb);
+
+  // Info column
+  const info = el('div', 'card-info');
+  const titleRow = el('div', 'card-title-row');
+  titleRow.appendChild(el('span', 'filename', item.fileName));
+  if (item.report) {
+    const dim = item.report.dimensions
+      ? `${item.report.dimensions.width}×${item.report.dimensions.height}`
+      : 'unknown dims';
+    titleRow.appendChild(
+      el(
+        'span',
+        'meta-line',
+        `${item.report.format.toUpperCase()} · ${dim} · ${formatBytes(item.report.fileSize)}`,
+      ),
+    );
+  } else {
+    titleRow.appendChild(el('span', 'meta-line', formatBytes(item.bytes.length)));
+  }
+  info.appendChild(titleRow);
+
+  if (item.status === 'inspecting') {
+    info.appendChild(el('span', 'meta-line', 'Inspecting binary container...'));
+  } else if (item.status === 'error') {
+    info.appendChild(el('div', 'notice-error', item.errorMessage ?? 'Unable to process file.'));
+  } else if (item.report) {
+    const badges = el('div', 'badges');
+
+    if (item.status === 'cleaned' && item.cleanResult) {
+      const remaining = item.cleanResult.after.entries.length;
+      badges.appendChild(
+        el(
+          'span',
+          remaining === 0 ? 'badge badge-ok' : 'badge badge-warn',
+          remaining === 0 ? 'Clean · 0 metadata remaining' : `${remaining} metadata remaining`,
+        ),
+      );
+      if (item.cleanResult.iccPreserved) {
+        badges.appendChild(
+          el(
+            'span',
+            'badge badge-other',
+            item.report.iccProfileName
+              ? `ICC preserved (${item.report.iccProfileName})`
+              : 'ICC profile preserved',
+          ),
+        );
+      }
+      info.appendChild(badges);
+
+      const deltaText =
+        item.cleanResult.bytesRemoved > 0
+          ? `${formatBytes(item.cleanResult.originalBytes)} → ${formatBytes(item.cleanResult.cleanedBytes)} (−${formatBytes(item.cleanResult.bytesRemoved)})`
+          : `${formatBytes(item.cleanResult.cleanedBytes)} (already minimal)`;
+      const pixelProof = item.cleanResult.pixelDigestMatched
+        ? 'Pixels 100% identical'
+        : 'Pixel digest mismatch';
+      info.appendChild(el('div', 'proof-line', `${deltaText} · ${pixelProof}`));
+    } else {
+      if (item.report.aiCount > 0) {
+        badges.appendChild(el('span', 'badge badge-ai', `AI Traces (${item.report.aiCount})`));
+        for (const entry of item.report.entries.filter((e) => e.category === 'ai').slice(0, 3)) {
+          badges.appendChild(el('span', 'badge badge-ai', entry.label));
+        }
+      }
+      if (item.report.otherCount > 0) {
+        badges.appendChild(el('span', 'badge badge-other', `Other Metadata (${item.report.otherCount})`));
+      }
+      if (item.report.entries.length === 0) {
+        badges.appendChild(el('span', 'badge badge-ok', 'Already clean · 0 metadata'));
+      }
+      if (item.report.hasIccProfile) {
+        badges.appendChild(
+          el(
+            'span',
+            'badge badge-other',
+            item.report.iccProfileName ? `ICC: ${item.report.iccProfileName}` : 'ICC profile present',
+          ),
+        );
+      }
+      info.appendChild(badges);
+    }
+
+    if (item.report.orientationWarning) {
+      info.appendChild(
+        el(
+          'div',
+          'notice-warn',
+          'EXIF orientation tag detected (rotated). Stripping EXIF may change display rotation in some viewers.',
+        ),
+      );
+    }
+
+    if (item.report.entries.length > 0) {
+      const toggleLabel = item.detailsOpen
+        ? '▾ Hide metadata details'
+        : item.status === 'cleaned'
+          ? `▸ What was removed (${item.report.entries.length})`
+          : `▸ Inspect metadata (${item.report.entries.length})`;
+      const drawerBtn = el('button', 'drawer-toggle', toggleLabel);
+      drawerBtn.type = 'button';
+      drawerBtn.addEventListener('click', () => store.toggleDetails(item.id));
+      info.appendChild(drawerBtn);
+    }
+  }
+
+  main.appendChild(info);
+
+  // Actions column
+  const actions = el('div', 'card-actions');
+  if (item.status === 'ready') {
+    const cleanBtn = el('button', 'btn btn-primary', 'Clean & Download');
+    cleanBtn.type = 'button';
+    cleanBtn.addEventListener('click', async () => {
+      const res = await store.cleanItem(item.id);
+      if (res) {
+        triggerDownload(res.output, res.outputFileName, formatToMime(res.format));
+      }
+    });
+    actions.appendChild(cleanBtn);
+  } else if (item.status === 'cleaning') {
+    const busyBtn = el('button', 'btn btn-primary', 'Cleaning...');
+    busyBtn.type = 'button';
+    busyBtn.disabled = true;
+    actions.appendChild(busyBtn);
+  } else if (item.status === 'cleaned' && item.cleanResult) {
+    const res = item.cleanResult;
+    const dlBtn = el('button', 'btn btn-primary', 'Download');
+    dlBtn.type = 'button';
+    dlBtn.addEventListener('click', () => {
+      triggerDownload(res.output, res.outputFileName, formatToMime(res.format));
+    });
+    actions.appendChild(dlBtn);
+  }
+
+  const removeBtn = el('button', 'btn btn-ghost', '✕');
+  removeBtn.type = 'button';
+  removeBtn.title = 'Remove file';
+  removeBtn.setAttribute('aria-label', `Remove ${item.fileName}`);
+  removeBtn.addEventListener('click', () => store.removeItem(item.id));
+  actions.appendChild(removeBtn);
+
+  main.appendChild(actions);
+  card.appendChild(main);
+
+  // Collapsible metadata details drawer
+  if (item.detailsOpen && item.report && item.report.entries.length > 0) {
+    const drawer = el('div', 'drawer');
+    const aiEntries = item.report.entries.filter((e) => e.category === 'ai');
+    const otherEntries = item.report.entries.filter((e) => e.category === 'other');
+
+    if (aiEntries.length > 0) {
+      drawer.appendChild(renderEntryList(`AI Traces (${aiEntries.length})`, aiEntries));
+    }
+    if (otherEntries.length > 0) {
+      drawer.appendChild(renderEntryList(`Other Metadata (${otherEntries.length})`, otherEntries));
+    }
+    card.appendChild(drawer);
+  }
+
+  return card;
+}
+
+export function mountApp(root: HTMLElement): void {
+  const store = new AppStore();
+
+  const shell = el('div', 'shell');
+
+  // Header
+  const header = el('header', 'header');
+  const brand = el('div', 'brand');
+  brand.appendChild(el('span', 'brand-mark', 'PP'));
+  brand.appendChild(el('h1', undefined, 'PurePixel'));
+  header.appendChild(brand);
+  header.appendChild(
+    el('p', 'tagline', 'Lossless AI image metadata inspector & remover · 100% local in browser'),
+  );
+  shell.appendChild(header);
+
+  // Dropzone + hidden file input
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.multiple = true;
+  fileInput.accept = 'image/png,image/jpeg,image/webp';
+  fileInput.className = 'sr-only';
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files && fileInput.files.length > 0) {
+      void store.addFiles(Array.from(fileInput.files));
+      fileInput.value = '';
+    }
+  });
+
+  const dropzone = el('div', 'dropzone');
+  dropzone.tabIndex = 0;
+  dropzone.setAttribute('role', 'button');
+  dropzone.setAttribute('aria-label', 'Drop or choose PNG, JPEG, or WebP images');
+  dropzone.appendChild(el('p', 'dropzone-title', 'Drop PNG, JPEG, or WebP images here — or click to browse'));
+  const sub = el('p', 'dropzone-sub');
+  sub.append('Or paste from clipboard with ');
+  sub.appendChild(el('kbd', undefined, 'Ctrl+V'));
+  sub.append(' · No uploads · Zero pixel re-encoding');
+  dropzone.appendChild(sub);
+
+  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+
+  shell.appendChild(fileInput);
+  shell.appendChild(dropzone);
+
+  // Dynamic body container (toolbar + file cards)
+  const dynamicHost = el('main');
+  dynamicHost.style.display = 'flex';
+  dynamicHost.style.flexDirection = 'column';
+  dynamicHost.style.gap = '14px';
+  shell.appendChild(dynamicHost);
+
+  // Honest footer note
+  const footer = el(
+    'footer',
+    'footer',
+    'Runs 100% locally in your browser by stripping binary container metadata (C2PA, IPTC DigitalSourceType, XMP, EXIF, PNG prompt/workflow chunks) without decoding or re-encoding pixels. Invisible pixel-embedded watermarks (such as Google SynthID) are baked into pixel values and are not removed.',
+  );
+  shell.appendChild(footer);
+
+  // Full-window drag overlay
+  const overlay = el('div', 'drag-overlay');
+  overlay.appendChild(el('div', 'drag-overlay-box', 'Drop images to inspect & clean locally'));
+
+  root.replaceChildren(shell, overlay);
+
+  // Window-level drag & drop + clipboard paste
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    overlay.classList.add('is-visible');
+    dropzone.classList.add('is-dragging');
+  });
+  window.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      overlay.classList.remove('is-visible');
+      dropzone.classList.remove('is-dragging');
+    }
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    overlay.classList.remove('is-visible');
+    dropzone.classList.remove('is-dragging');
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      void store.addFiles(Array.from(files));
+    }
+  });
+
+  window.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void store.addFiles(files);
+    }
+  });
+
+  const render = (): void => {
+    const items = store.getItems();
+    const settings = store.getSettings();
+    dynamicHost.replaceChildren();
+
+    if (items.length === 0) return;
+
+    // Toolbar
+    const toolbar = el('section', 'toolbar');
+    const toggles = el('div', 'toggles');
+
+    const iccLabel = el('label', 'toggle');
+    const iccBox = document.createElement('input');
+    iccBox.type = 'checkbox';
+    iccBox.checked = settings.keepIccProfile;
+    iccBox.addEventListener('change', () => {
+      void store.setKeepIccProfile(iccBox.checked);
+    });
+    iccLabel.append(iccBox, 'Keep ICC color profile');
+    toggles.appendChild(iccLabel);
+
+    const autoLabel = el('label', 'toggle');
+    const autoBox = document.createElement('input');
+    autoBox.type = 'checkbox';
+    autoBox.checked = settings.autoClean;
+    autoBox.addEventListener('change', () => {
+      void store.setAutoClean(autoBox.checked);
+    });
+    autoLabel.append(autoBox, 'Auto-clean on drop');
+    toggles.appendChild(autoLabel);
+
+    toolbar.appendChild(toggles);
+
+    const batchActions = el('div', 'batch-actions');
+    const readyCount = items.filter((it) => it.status === 'ready').length;
+    const cleanedItems = items.filter((it) => it.status === 'cleaned' && it.cleanResult !== null);
+
+    if (readyCount > 0) {
+      const cleanAllBtn = el('button', 'btn btn-primary', `Clean All (${readyCount})`);
+      cleanAllBtn.type = 'button';
+      cleanAllBtn.addEventListener('click', () => {
+        void store.cleanAll();
+      });
+      batchActions.appendChild(cleanAllBtn);
+    }
+
+    if (cleanedItems.length >= 2) {
+      const zipBtn = el('button', 'btn btn-primary', `Download All (.zip · ${cleanedItems.length})`);
+      zipBtn.type = 'button';
+      zipBtn.addEventListener('click', () => {
+        const zipBytes = buildZip(
+          cleanedItems.map((it) => ({
+            name: it.cleanResult!.outputFileName,
+            data: it.cleanResult!.output,
+          })),
+        );
+        triggerDownload(zipBytes, 'purepixel-cleaned.zip', 'application/zip');
+      });
+      batchActions.appendChild(zipBtn);
+    } else if (cleanedItems.length === 1 && readyCount === 0) {
+      const dlSingleBtn = el('button', 'btn', 'Download Cleaned');
+      dlSingleBtn.type = 'button';
+      dlSingleBtn.addEventListener('click', () => {
+        const res = cleanedItems[0].cleanResult!;
+        triggerDownload(res.output, res.outputFileName, formatToMime(res.format));
+      });
+      batchActions.appendChild(dlSingleBtn);
+    }
+
+    const clearBtn = el('button', 'btn', 'Clear All');
+    clearBtn.type = 'button';
+    clearBtn.addEventListener('click', () => store.clearAll());
+    batchActions.appendChild(clearBtn);
+
+    toolbar.appendChild(batchActions);
+    dynamicHost.appendChild(toolbar);
+
+    // File cards
+    const list = el('section', 'list');
+    for (const item of items) {
+      list.appendChild(renderCard(item, store));
+    }
+    dynamicHost.appendChild(list);
+  };
+
+  store.subscribe(render);
+  render();
+}
