@@ -8,6 +8,7 @@ import {
   classifyXmpResult,
   classifyIptcFields,
   createC2paEntry,
+  classifyVideoTag,
 } from '../src/core/classifier';
 import { asciiBytes, buildMinimalTiffExif, concatBytes } from './fixtures';
 
@@ -145,5 +146,33 @@ describe('metadata decoders & AI classifier', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].category).toBe('ai');
     expect(entries[0].label).toContain('UserComment');
+  });
+
+  it('classifies video AI tags (Sora, Veo, Kling, ComfyUI JSON, DigitalSourceType) vs generic encoder tags', () => {
+    const sora = classifyVideoTag('com.apple.quicktime.software', 'OpenAI Sora 2', 'MP4 moov/meta', 32);
+    expect(sora.category).toBe('ai');
+
+    const kling = classifyVideoTag('Encoder / Tool', 'Kling AI v1.6', 'MP4 moov/udta/meta', 24);
+    expect(kling.category).toBe('ai');
+
+    const comfy = classifyVideoTag(
+      'Comment',
+      '{"1":{"class_type":"VHS_VideoCombine","inputs":{"frame_rate":24}}}',
+      'MP4 moov/udta/meta',
+      70,
+    );
+    expect(comfy.category).toBe('ai');
+
+    const iptc = classifyVideoTag(
+      'digital_source_type',
+      'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia',
+      'MP4 moov/meta',
+      80,
+    );
+    expect(iptc.category).toBe('ai');
+    expect(iptc.kind).toBe('iptc_ai');
+
+    const lavf = classifyVideoTag('Encoder / Tool', 'Lavf60.16.100', 'MP4 moov/udta/meta', 20);
+    expect(lavf.category).toBe('other');
   });
 });

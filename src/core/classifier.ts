@@ -36,6 +36,21 @@ const AI_SIGNATURE_PATTERNS: RegExp[] = [
   /\bai[\s-]*generated\b/i,
   /\bnegative\s+prompt:[\s\S]*\bsteps:\s*\d+/i,
   /\bsteps:\s*\d+\s*,\s*sampler:/i,
+  // Video AI generators
+  /\bsora\b/i,
+  /\bveo(?:\s*\d)?\b/i,
+  /\bkling(?:\s*ai)?\b/i,
+  /\bluma(?:\s*dream\s*machine)?\b/i,
+  /\bpika(?:\s*labs|\s*art)?\b/i,
+  /\bhailuo\b/i,
+  /\bminimax\b/i,
+  /\bwan\s*2\.\d\b/i,
+  /\bhunyuan\b/i,
+  /\bgen-[234]\b/i,
+  /\bkrea\b/i,
+  /\bvidu\b/i,
+  /\bseedance\b/i,
+  /\bvideohelpersuite\b/i,
 ];
 
 const IPTC_AI_SOURCE_RE =
@@ -277,6 +292,60 @@ export function createC2paEntry(
         ? truncate(summaryParts.join(' · '))
         : `JUMBF C2PA manifest (${byteSize.toLocaleString('en-US')} bytes)`,
     rawValue: `${c2pa.readableExcerpt}\n\nRaw payload size: ${byteSize} bytes`,
+    source,
+    byteSize,
+  };
+}
+
+const VIDEO_AI_KEY_RE =
+  /(^|[.\-_/\s])(prompt|workflow|comfyui|digital_?source_?type|ai_?generated|sora|veo|kling|runway|midjourney)($|[.\-_/\s])/i;
+
+const COMFY_JSON_RE = /"(?:class_type|KSampler|VHS_VideoCombine|nodes)"\s*:/;
+
+export function classifyVideoTag(
+  key: string,
+  value: string,
+  source: string,
+  byteSize: number,
+): MetadataEntry {
+  const cleanKey = key.trim() || 'Metadata';
+  const cleanVal = value.trim();
+
+  if (IPTC_AI_SOURCE_RE.test(cleanVal)) {
+    const shortType = cleanVal.split('/').pop() ?? cleanVal;
+    return {
+      category: 'ai',
+      kind: 'iptc_ai',
+      label: 'IPTC DigitalSourceType',
+      summary: truncate(shortType),
+      rawValue: `${cleanKey}: ${cleanVal}`,
+      source,
+      byteSize,
+    };
+  }
+
+  const isComfyJson = cleanVal.startsWith('{') && COMFY_JSON_RE.test(cleanVal);
+  if (isComfyJson || VIDEO_AI_KEY_RE.test(cleanKey) || isAiSignature(cleanVal) || isAiSignature(cleanKey)) {
+    const label = isComfyJson
+      ? 'ComfyUI Video Workflow'
+      : `Video AI Tag (${cleanKey})`;
+    return {
+      category: 'ai',
+      kind: 'chunk',
+      label,
+      summary: truncate(cleanVal),
+      rawValue: `${cleanKey}: ${cleanVal}`,
+      source,
+      byteSize,
+    };
+  }
+
+  return {
+    category: 'other',
+    kind: 'chunk',
+    label: `Video Tag (${cleanKey})`,
+    summary: truncate(cleanVal),
+    rawValue: `${cleanKey}: ${cleanVal}`,
     source,
     byteSize,
   };
