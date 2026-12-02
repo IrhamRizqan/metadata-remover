@@ -80,6 +80,11 @@ describe('hash & format detection', () => {
     expect(detectFormat(makeFtypBox('M4A ', ['isom', 'iso2', 'M4A ']))).toBeNull();
     expect(detectFormat(makeFtypBox('jp2 ', ['jp2 ']))).toBeNull();
     expect(detectFormat(makeFtypBox('crx ', ['isom']))).toBeNull();
+    // HEIF/MIAF/JXL and compatible-brand M4A MUST also be rejected
+    expect(detectFormat(makeFtypBox('miaf', ['mif1', 'heic', 'isom']))).toBeNull();
+    expect(detectFormat(makeFtypBox('heif', ['mif1', 'isom']))).toBeNull();
+    expect(detectFormat(makeFtypBox('jxl ', ['jxl ']))).toBeNull();
+    expect(detectFormat(makeFtypBox('iso2', ['M4A ', 'isom']))).toBeNull();
   });
 
   it('streams CRC-32 and range digests identically across MemoryByteSource and BlobByteSource', async () => {

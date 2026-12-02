@@ -78,25 +78,41 @@ function renderEntryList(title: string, entries: MetadataEntry[]): HTMLElement {
   return group;
 }
 
-function renderCard(item: FileItem, store: AppStore): HTMLElement {
+type ThumbCache = Map<string, { url: string; node: HTMLImageElement | HTMLVideoElement }>;
+
+function renderCard(item: FileItem, store: AppStore, thumbCache: ThumbCache): HTMLElement {
   const card = el('article', 'card');
   const main = el('div', 'card-main');
 
-  // Thumbnail (image or muted video poster frame)
+  // Thumbnail (reuses mounted <img>/<video> node per item.id to prevent flicker/re-decode)
   const thumb = el('div', 'thumb');
   if (item.previewUrl && item.report?.mediaKind === 'video') {
-    const video = document.createElement('video');
-    video.src = item.previewUrl;
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-    video.setAttribute('aria-label', item.fileName);
+    const cached = thumbCache.get(item.id);
+    let video: HTMLVideoElement;
+    if (cached && cached.url === item.previewUrl && cached.node instanceof HTMLVideoElement) {
+      video = cached.node;
+    } else {
+      video = document.createElement('video');
+      video.src = item.previewUrl;
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.setAttribute('aria-label', item.fileName);
+      thumbCache.set(item.id, { url: item.previewUrl, node: video });
+    }
     thumb.appendChild(video);
     thumb.appendChild(el('span', 'thumb-badge', item.report.format.toUpperCase()));
   } else if (item.previewUrl) {
-    const img = document.createElement('img');
-    img.src = item.previewUrl;
-    img.alt = item.fileName;
+    const cached = thumbCache.get(item.id);
+    let img: HTMLImageElement;
+    if (cached && cached.url === item.previewUrl && cached.node instanceof HTMLImageElement) {
+      img = cached.node;
+    } else {
+      img = document.createElement('img');
+      img.src = item.previewUrl;
+      img.alt = item.fileName;
+      thumbCache.set(item.id, { url: item.previewUrl, node: img });
+    }
     thumb.appendChild(img);
   } else {
     thumb.textContent = item.status === 'error' ? 'ERR' : '...';
@@ -272,6 +288,7 @@ function renderCard(item: FileItem, store: AppStore): HTMLElement {
 
 export function mountApp(root: HTMLElement): void {
   const store = new AppStore();
+  const thumbCache: ThumbCache = new Map();
   let zipError: string | null = null;
   let zipBusy = false;
 
@@ -402,8 +419,14 @@ export function mountApp(root: HTMLElement): void {
     dynamicHost.replaceChildren();
 
     if (items.length === 0) {
+      thumbCache.clear();
       zipError = null;
       return;
+    }
+
+    const activeIds = new Set(items.map((it) => it.id));
+    for (const key of thumbCache.keys()) {
+      if (!activeIds.has(key)) thumbCache.delete(key);
     }
 
     // Toolbar
@@ -501,7 +524,7 @@ export function mountApp(root: HTMLElement): void {
     // File cards
     const list = el('section', 'list');
     for (const item of items) {
-      list.appendChild(renderCard(item, store));
+      list.appendChild(renderCard(item, store, thumbCache));
     }
     dynamicHost.appendChild(list);
   };

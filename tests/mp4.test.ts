@@ -6,7 +6,9 @@ import {
   asciiBytes,
   buildMp4Fixture,
   C2PA_UUID_BYTES,
+  concatBytes,
   makeIsoBox,
+  makeIsoFullBox,
   makeItunesMetaBox,
   makeMdtaMetaBox,
   makeUuidBox,
@@ -207,5 +209,80 @@ describe('MP4 & MOV ISOBMFF inspector & lossless stripper', () => {
 
     const badSize = new Uint8Array([0, 0, 0, 2, 0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0, 0, 0, 0, 0]);
     await expect(inspectMp4(new MemoryByteSource(badSize), 'mp4')).rejects.toThrow(ImageParseError);
+  });
+
+  it('handles mvhd v0 and v1 indeterminate duration sentinels without crashing or bogus duration', async () => {
+    // v0 sentinel: 0xffffffff
+    const { bytes: v0Bytes } = buildMp4Fixture({ durationSec: 5 });
+    const mvhdV0Pos = findBoxOffsetsInBuffer(v0Bytes, 'mvhd')[0];
+    new DataView(v0Bytes.buffer, v0Bytes.byteOffset, v0Bytes.byteLength).setUint32(
+      mvhdV0Pos + 8 + 16,
+      0xffffffff,
+      false,
+    );
+    const v0Report = await inspectMp4(new MemoryByteSource(v0Bytes), 'mp4');
+    expect(v0Report.durationSeconds).toBeUndefined();
+
+    // v1 sentinel: 0xffffffffffffffff (standard in fMP4)
+    const mvhdV1Body = new Uint8Array(108);
+    const v1View = new DataView(mvhdV1Body.buffer);
+    v1View.setUint32(16, 1000, false); // timescale at offset 16 after version+flags (offset 20 of fullbox payload)
+    v1View.setUint32(20, 0xffffffff, false); // duration hi
+    v1View.setUint32(24, 0xffffffff, false); // duration lo
+    const mvhdV1 = makeIsoFullBox('mvhd', 1, 0, mvhdV1Body);
+    const ftyp = makeIsoBox('ftyp', asciiBytes('isom\0\0\x02\0isom'));
+    const moov = makeIsoBox('moov', mvhdV1);
+    const mdat = makeIsoBox('mdat', new Uint8Array([1, 2, 3, 4]));
+    const v1File = concatBytes([ftyp, moov, mdat]);
+    const v1Report = await inspectMp4(new MemoryByteSource(v1File), 'mp4');
+    expect(v1Report.durationSeconds).toBeUndefined();
+  });
+
+  it('formats binary covr image data atoms as compact placeholders instead of UTF-8 mojibake', async () => {
+    const fakeJpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xde, 0xad, 0xbe, 0xef]);
+    const dataPayload = new Uint8Array(8 + fakeJpegBytes.length);
+    new DataView(dataPayload.buffer).setUint32(0, 13, false); // dataType 13 = JPEG
+    dataPayload.set(fakeJpegBytes, 8);
+    const covrItem = makeIsoBox('covr', makeIsoBox('data', dataPayload));
+    const hdlr = makeIsoFullBox(
+      'hdlr',
+      0,
+      0,
+      concatBytes([new Uint8Array(4), asciiBytes('mdir'), asciiBytes('appl'), new Uint8Array(9)]),
+    );
+    const meta = makeIsoFullBox('meta', 0, 0, concatBytes([hdlr, makeIsoBox('ilst', covrItem)]));
+    const { bytes } = buildMp4Fixture({ moovExtraBoxes: [makeIsoBox('udta', meta)] });
+
+    const report = await inspectMp4(new MemoryByteSource(bytes), 'mp4');
+    const covr = report.entries.find((e) => e.label.includes('covr') || e.rawValue.includes('JPEG'));
+    expect(covr).toBeDefined();
+    expect(covr!.rawValue).toContain('Embedded JPEG image (10 bytes)');
+    expect(covr!.rawValue).not.toContain('\ufffd');
+  });
+
+  it('rejects truncated structural boxes (mdat/moof) after earlier moov+mdat instead of silently treating them as trailing bytes', async () => {
+    const { bytes } = buildMp4Fixture({ moovFirst: true, fragmented: true });
+    // Append a truncated second mdat claiming 500 bytes when only 12 exist
+    const truncatedMdat2 = new Uint8Array(12);
+    new DataView(truncatedMdat2.buffer).setUint32(0, 500, false);
+    truncatedMdat2.set(asciiBytes('mdat'), 4);
+    const broken = concatBytes([bytes, truncatedMdat2]);
+
+    await expect(inspectMp4(new MemoryByteSource(broken), 'mp4')).rejects.toThrow(ImageParseError);
+  });
+
+  it('zero-fills non-zero free/skip boxes inside moov in fragmented mode', async () => {
+    const leakyFree = makeIsoBox('free', asciiBytes('LEAKED_OPENAI_SORA_SECRET'));
+    const { bytes } = buildMp4Fixture({
+      moovFirst: true,
+      fragmented: true,
+      moovExtraBoxes: [leakyFree],
+    });
+
+    const cleanedBlob = await stripMp4(new MemoryByteSource(bytes), 'mp4');
+    const cleanedBytes = new Uint8Array(await cleanedBlob.arrayBuffer());
+    const text = new TextDecoder('latin1').decode(cleanedBytes);
+    expect(text).not.toContain('LEAKED_OPENAI_SORA_SECRET');
+    expect(cleanedBytes.length).toBe(bytes.length);
   });
 });

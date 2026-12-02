@@ -25,6 +25,7 @@ const XMP_UUID_HEX = 'be7acfcb97a942e89c71999491e3afac';
 const STRIP_MOOV_CHILD_TYPES = new Set(['udta', 'meta', 'uuid', 'free', 'skip']);
 const STRIP_TOP_LEVEL_TYPES = new Set(['uuid', 'meta', 'udta', 'free', 'skip']);
 const FRAGMENT_BOX_TYPES = new Set(['moof', 'sidx', 'mfra']);
+const STRUCTURAL_BOX_TYPES = new Set(['ftyp', 'moov', 'mdat', 'moof', 'sidx', 'mfra']);
 const KNOWN_META_CHILDREN = new Set(['hdlr', 'keys', 'ilst', 'free', 'skip', 'udta', 'mhdr', 'pitm', 'iinf', 'iloc']);
 
 const ITUNES_ATOM_LABELS: Record<string, string> = {
@@ -125,8 +126,13 @@ async function scanTopLevelBoxes(source: ByteSource): Promise<{ boxes: BoxSpan[]
     }
 
     if (size < headerSize || offset + size > source.size) {
-      if (boxes.length > 0 && boxes.some((b) => b.type === 'moov') && boxes.some((b) => b.type === 'mdat')) {
-        // Malformed trailing bytes appended after complete file
+      if (
+        !STRUCTURAL_BOX_TYPES.has(type) &&
+        boxes.length > 0 &&
+        boxes.some((b) => b.type === 'moov') &&
+        boxes.some((b) => b.type === 'mdat')
+      ) {
+        // Non-structural trailing bytes appended after complete file
         break;
       }
       throw new ImageParseError('CORRUPT_FILE', `Invalid or truncated ISOBMFF box (${type}).`);
@@ -211,14 +217,26 @@ function decodeDataAtomValue(buf: Uint8Array, dataBox: BoxSpan): string | null {
       return utf8Decoder.decode(valBytes).replace(/\0+$/, '').trim();
     }
   }
+  if (dataType === 13) {
+    return `Embedded JPEG image (${valBytes.length} bytes)`;
+  }
+  if (dataType === 14) {
+    return `Embedded PNG image (${valBytes.length} bytes)`;
+  }
+  if (dataType === 27) {
+    return `Embedded BMP image (${valBytes.length} bytes)`;
+  }
+  if (dataType === 0) {
+    return `Binary payload (${valBytes.length} bytes)`;
+  }
   if (dataType === 21 || dataType === 22) {
     if (valBytes.length === 1) return String(valBytes[0]);
     if (valBytes.length === 2) return String(new DataView(valBytes.buffer, valBytes.byteOffset, 2).getUint16(0, false));
     if (valBytes.length === 4) return String(new DataView(valBytes.buffer, valBytes.byteOffset, 4).getUint32(0, false));
   }
-  // Fallback UTF-8 if printable
-  const fallback = utf8Decoder.decode(valBytes).replace(/\0+$/, '').trim();
-  return fallback.length > 0 ? fallback : null;
+  // Fallback UTF-8 (bounded to prevent huge binary blobs from flooding the drawer)
+  const fallback = utf8Decoder.decode(valBytes.subarray(0, Math.min(valBytes.length, 4096))).replace(/\0+$/, '').trim();
+  return fallback.length > 0 ? fallback : `Binary payload (${valBytes.length} bytes)`;
 }
 
 function inspectUuidBox(
@@ -462,11 +480,16 @@ function readMvhdDuration(buf: Uint8Array, mvhd: BoxSpan): number | undefined {
   if (version === 0 && p + 20 <= mvhd.end) {
     const timescale = view.getUint32(p + 12, false);
     const duration = view.getUint32(p + 16, false);
+    if (duration === 0xffffffff) return undefined; // ISO 14496-12 unknown duration sentinel
     return timescale > 0 ? duration / timescale : undefined;
   }
   if (version === 1 && p + 32 <= mvhd.end) {
     const timescale = view.getUint32(p + 20, false);
-    const duration = readUint64AsNumber(view, p + 24);
+    const hi = view.getUint32(p + 24, false);
+    const lo = view.getUint32(p + 28, false);
+    if (hi === 0xffffffff && lo === 0xffffffff) return undefined; // ISO 14496-12 unknown duration sentinel
+    const duration = hi * 0x100000000 + lo;
+    if (!Number.isSafeInteger(duration)) return undefined;
     return timescale > 0 ? duration / timescale : undefined;
   }
   return undefined;
@@ -616,27 +639,62 @@ export async function inspectMp4(source: ByteSource, format: VideoFormat): Promi
   };
 }
 
+const ZERO_CHUNK_BYTES = 1024 * 1024; // 1 MB shared zero buffer for memory-safe free boxes
+let sharedZeroChunk: Uint8Array<ArrayBuffer> | null = null;
+
+function getSharedZeroChunk(): Uint8Array<ArrayBuffer> {
+  if (!sharedZeroChunk) {
+    sharedZeroChunk = new Uint8Array(ZERO_CHUNK_BYTES);
+  }
+  return sharedZeroChunk;
+}
+
+function makeZeroFreeParts(totalSize: number): Uint8Array<ArrayBuffer>[] {
+  if (totalSize < 8) {
+    throw new ImageParseError('CORRUPT_FILE', 'Cannot replace ISOBMFF box smaller than 8 bytes.');
+  }
+  const useLarge = totalSize > 0xffffffff;
+  const headerSize = useLarge ? 16 : 8;
+  const header = new Uint8Array(headerSize);
+  const view = new DataView(header.buffer);
+  if (useLarge) {
+    view.setUint32(0, 1, false);
+    header[4] = 0x66; // f
+    header[5] = 0x72; // r
+    header[6] = 0x65; // e
+    header[7] = 0x65; // e
+    view.setUint32(8, Math.floor(totalSize / 0x100000000), false);
+    view.setUint32(12, totalSize >>> 0, false);
+  } else {
+    view.setUint32(0, totalSize, false);
+    header[4] = 0x66;
+    header[5] = 0x72;
+    header[6] = 0x65;
+    header[7] = 0x65;
+  }
+
+  const parts: Uint8Array<ArrayBuffer>[] = [header];
+  let remaining = totalSize - headerSize;
+  if (remaining > 0) {
+    const zeros = getSharedZeroChunk();
+    while (remaining >= ZERO_CHUNK_BYTES) {
+      parts.push(zeros);
+      remaining -= ZERO_CHUNK_BYTES;
+    }
+    if (remaining > 0) {
+      parts.push(zeros.subarray(0, remaining));
+    }
+  }
+  return parts;
+}
+
 function makeZeroFreeBox(totalSize: number): Uint8Array<ArrayBuffer> {
   if (totalSize < 8) {
     throw new ImageParseError('CORRUPT_FILE', 'Cannot replace ISOBMFF box smaller than 8 bytes.');
   }
   const out = new Uint8Array(totalSize);
-  const view = new DataView(out.buffer);
-  if (totalSize <= 0xffffffff) {
-    view.setUint32(0, totalSize, false);
-    out[4] = 0x66; // f
-    out[5] = 0x72; // r
-    out[6] = 0x65; // e
-    out[7] = 0x65; // e
-  } else {
-    view.setUint32(0, 1, false);
-    out[4] = 0x66;
-    out[5] = 0x72;
-    out[6] = 0x65;
-    out[7] = 0x65;
-    view.setUint32(8, Math.floor(totalSize / 0x100000000), false);
-    view.setUint32(12, totalSize >>> 0, false);
-  }
+  const parts = makeZeroFreeParts(totalSize);
+  out.set(parts[0], 0);
   return out;
 }
 
@@ -704,14 +762,14 @@ function zeroFillMoovInPlace(moovBytes: Uint8Array, moovHeaderSize: number): Uin
   const moovChildren = parseChildBoxes(out, moovHeaderSize, out.length);
 
   for (const child of moovChildren) {
-    if (child.type === 'udta' || child.type === 'meta' || child.type === 'uuid') {
+    if (STRIP_MOOV_CHILD_TYPES.has(child.type)) {
       out.set(makeZeroFreeBox(child.end - child.start), child.start);
       continue;
     }
     if (child.type === 'trak') {
       const trakChildren = parseChildBoxes(out, child.start + child.headerSize, child.end);
       for (const tc of trakChildren) {
-        if (tc.type === 'udta' || tc.type === 'meta' || tc.type === 'uuid') {
+        if (STRIP_MOOV_CHILD_TYPES.has(tc.type)) {
           out.set(makeZeroFreeBox(tc.end - tc.start), tc.start);
         }
       }
@@ -822,7 +880,8 @@ export async function stripMp4(source: ByteSource, format: VideoFormat): Promise
 
       if (STRIP_TOP_LEVEL_TYPES.has(box.type)) {
         if (box.end <= lastFragmentEnd) {
-          parts.push(makeZeroFreeBox(size));
+          // Assemble using shared zero chunks so even huge pre-fragment free/uuid boxes stay low-RAM
+          parts.push(...makeZeroFreeParts(size));
         }
         // Strictly after last fragment/mdat -> drop cleanly
         continue;

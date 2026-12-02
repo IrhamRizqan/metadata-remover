@@ -9,6 +9,8 @@ const NON_VIDEO_ISOBMFF_BRANDS = new Set([
   'hevx',
   'heim',
   'heis',
+  'heif',
+  'miaf',
   'mif1',
   'msf1',
   'avif',
@@ -18,6 +20,7 @@ const NON_VIDEO_ISOBMFF_BRANDS = new Set([
   'M4P ',
   'jp2 ',
   'jpx ',
+  'jxl ',
   'crx ',
 ]);
 
@@ -124,6 +127,20 @@ function detectIsobmffVideo(bytes: Uint8Array): VideoFormat | null {
   if (NON_VIDEO_ISOBMFF_BRANDS.has(majorBrand)) {
     return null;
   }
+
+  // Scan compatible brands first so non-video ISOBMFF containers (e.g., miaf/heif/M4A with isom) are rejected
+  const scanLimit = Math.min(bytes.length, boxSize === 0 ? 64 : Math.min(boxSize, 64));
+  const compatBrands: string[] = [];
+  let offset = headerSize + 8;
+  while (offset + 4 <= scanLimit) {
+    const brand = readFourCC(bytes, offset);
+    if (NON_VIDEO_ISOBMFF_BRANDS.has(brand)) {
+      return null;
+    }
+    compatBrands.push(brand);
+    offset += 4;
+  }
+
   if (majorBrand === 'qt  ') {
     return 'mov';
   }
@@ -131,14 +148,9 @@ function detectIsobmffVideo(bytes: Uint8Array): VideoFormat | null {
     return 'mp4';
   }
 
-  // Check compatible brands (after 4-byte majorBrand + 4-byte minorVersion)
-  const scanLimit = Math.min(bytes.length, boxSize === 0 ? 64 : Math.min(boxSize, 64));
-  let offset = headerSize + 8;
-  while (offset + 4 <= scanLimit) {
-    const brand = readFourCC(bytes, offset);
+  for (const brand of compatBrands) {
     if (brand === 'qt  ') return 'mov';
     if (MP4_VIDEO_BRANDS.has(brand)) return 'mp4';
-    offset += 4;
   }
 
   return null;
