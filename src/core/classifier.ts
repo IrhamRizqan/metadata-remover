@@ -34,6 +34,8 @@ const AI_SIGNATURE_PATTERNS: RegExp[] = [
   /compositeSynthetic/i,
   /trainedAlgorithmicData/i,
   /\bai[\s-]*generated\b/i,
+  /\bnegative\s+prompt:[\s\S]*\bsteps:\s*\d+/i,
+  /\bsteps:\s*\d+\s*,\s*sampler:/i,
 ];
 
 const IPTC_AI_SOURCE_RE =

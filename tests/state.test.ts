@@ -73,4 +73,71 @@ describe('AppStore batch state & lifecycle', () => {
     expect(revoke).toHaveBeenCalledWith('blob:mock-2');
     expect(store.getItems()).toHaveLength(0);
   });
+
+  it('isolates unreadable File.arrayBuffer() rejections from valid sibling files in addFiles', async () => {
+    const store = new AppStore({
+      createObjectUrl: () => 'blob:mock',
+      revokeObjectUrl: vi.fn(),
+    });
+
+    const folderLikeFile = {
+      name: 'DroppedFolder',
+      arrayBuffer: () => Promise.reject(new DOMException('A requested file could not be read', 'NotReadableError')),
+    } as unknown as File;
+
+    const validBytes = buildPngFixture({
+      extraChunks: [{ type: 'caBX', data: asciiBytes('jumb c2pa OpenAI') }],
+    });
+    const validFile = {
+      name: 'ok.png',
+      arrayBuffer: () => Promise.resolve(validBytes.buffer.slice(validBytes.byteOffset, validBytes.byteOffset + validBytes.byteLength)),
+    } as unknown as File;
+
+    await store.addFiles([folderLikeFile, validFile]);
+
+    const items = store.getItems();
+    expect(items).toHaveLength(2);
+    expect(items[0].status).toBe('error');
+    expect(items[0].fileName).toBe('DroppedFolder');
+    expect(items[1].status).toBe('ready');
+    expect(items[1].report?.aiCount).toBe(1);
+  });
+
+  it('prevents stale keepIccProfile output when toggled mid-flight during cleanItem', async () => {
+    const store = new AppStore({
+      createObjectUrl: () => 'blob:mock',
+      revokeObjectUrl: vi.fn(),
+    });
+    const iccpData = new Uint8Array([
+      ...asciiBytes('Display P3\0'),
+      0,
+      0x78,
+      0x9c,
+      0x03,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+    ]);
+    const png = buildPngFixture({
+      extraChunks: [
+        { type: 'iCCP', data: iccpData },
+        { type: 'tEXt', data: asciiBytes('prompt\0{"1":{}}') },
+      ],
+    });
+
+    await store.addEntries([{ name: 'race.png', bytes: png }]);
+    const id = store.getItems()[0].id;
+
+    // Start cleaning while keepIccProfile=true, then immediately flip to false before await finishes
+    const cleanPromise = store.cleanItem(id);
+    const togglePromise = store.setKeepIccProfile(false);
+    await Promise.all([cleanPromise, togglePromise]);
+
+    const item = store.getItems()[0];
+    // Must never end up cleaned with iccPreserved=true while keepIccProfile is false
+    expect(item.status).toBe('ready');
+    expect(item.cleanResult).toBeNull();
+  });
 });

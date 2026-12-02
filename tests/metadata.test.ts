@@ -112,4 +112,38 @@ describe('metadata decoders & AI classifier', () => {
     const generic = classifyPngTextChunk('Title', 'Sunset Vacation', 'PNG tEXt', 20);
     expect(generic.category).toBe('other');
   });
+
+  it('extracts iptcExt:DigitalSourceType from rdf:resource attribute syntax in XMP', () => {
+    const xmpRdfResource = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF>
+      <rdf:Description xmlns:iptcExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <iptcExt:DigitalSourceType rdf:resource="http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"/>
+      </rdf:Description>
+    </rdf:RDF></x:xmpmeta>`;
+    const parsed = parseXmp(xmpRdfResource);
+    expect(parsed.digitalSourceType).toBe(
+      'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia',
+    );
+    const entries = classifyXmpResult(parsed, 'JPEG APP1 (XMP)', xmpRdfResource.length);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].category).toBe('ai');
+    expect(entries[0].kind).toBe('iptc_ai');
+    expect(entries[0].label).toBe('IPTC DigitalSourceType');
+  });
+
+  it('classifies A1111/Forge Stable Diffusion parameter blocks in EXIF UserComment as AI Traces', () => {
+    const entries = classifyExifResult(
+      {
+        fields: {
+          UserComment:
+            'masterpiece, portrait of a cat\nNegative prompt: blurry, lowres\nSteps: 28, Sampler: DPM++ 2M Karras, CFG scale: 7, Seed: 123456',
+        },
+        hasGps: false,
+      },
+      'JPEG APP1 (EXIF)',
+      140,
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0].category).toBe('ai');
+    expect(entries[0].label).toContain('UserComment');
+  });
 });

@@ -71,16 +71,31 @@ export class AppStore {
   }
 
   async addFiles(files: File[]): Promise<void> {
-    const entries: Array<{ name: string; bytes: Uint8Array }> = [];
+    const entries: Array<{ name: string; bytes: Uint8Array; readError?: string }> = [];
     for (const file of files) {
-      const buffer = await file.arrayBuffer();
-      entries.push({ name: file.name || 'pasted-image', bytes: new Uint8Array(buffer) });
+      const name = file.name || 'pasted-image';
+      try {
+        const buffer = await file.arrayBuffer();
+        entries.push({ name, bytes: new Uint8Array(buffer) });
+      } catch {
+        entries.push({
+          name,
+          bytes: new Uint8Array(0),
+          readError: 'Could not read file (folders and unreadable files cannot be processed).',
+        });
+      }
     }
-    await this.addEntries(entries);
+    await this.addEntriesInternal(entries);
   }
 
   async addEntries(entries: Array<{ name: string; bytes: Uint8Array }>): Promise<void> {
-    const addedIds: string[] = [];
+    await this.addEntriesInternal(entries);
+  }
+
+  private async addEntriesInternal(
+    entries: Array<{ name: string; bytes: Uint8Array; readError?: string }>,
+  ): Promise<void> {
+    const inspectIds: string[] = [];
 
     for (const entry of entries) {
       const id = `item-${this.nextId++}`;
@@ -89,23 +104,25 @@ export class AppStore {
         fileName: entry.name,
         bytes: entry.bytes,
         previewUrl: null,
-        status: 'inspecting',
+        status: entry.readError ? 'error' : 'inspecting',
         report: null,
         cleanResult: null,
-        errorMessage: null,
+        errorMessage: entry.readError ?? null,
         detailsOpen: false,
       };
       this.items.push(item);
-      addedIds.push(id);
+      if (!entry.readError) {
+        inspectIds.push(id);
+      }
     }
 
     this.emit();
 
-    for (let i = 0; i < addedIds.length; i++) {
+    for (let i = 0; i < inspectIds.length; i++) {
       if (i > 0 && i % 4 === 0) {
         await yieldToEventLoop();
       }
-      await this.inspectAndMaybeAutoClean(addedIds[i]);
+      await this.inspectAndMaybeAutoClean(inspectIds[i]);
     }
   }
 
@@ -144,18 +161,32 @@ export class AppStore {
 
   async cleanItem(id: string): Promise<CleanResult | null> {
     const item = this.items.find((it) => it.id === id);
-    if (!item || item.status === 'error' || item.status === 'inspecting') return null;
+    if (!item || item.status === 'error' || item.status === 'inspecting' || item.status === 'cleaning') {
+      return null;
+    }
 
+    const keepIccSnapshot = this.settings.keepIccProfile;
     item.status = 'cleaning';
     this.emit();
 
     try {
       const result = await cleanImage(
         item.bytes,
-        { keepIccProfile: this.settings.keepIccProfile },
+        { keepIccProfile: keepIccSnapshot },
         item.fileName,
       );
       if (!this.items.includes(item)) return null;
+
+      // Discard stale result if keepIccProfile changed while cleanImage was in flight
+      if (this.settings.keepIccProfile !== keepIccSnapshot) {
+        item.cleanResult = null;
+        item.status = 'ready';
+        this.emit();
+        if (this.settings.autoClean) {
+          return this.cleanItem(item.id);
+        }
+        return null;
+      }
 
       item.cleanResult = result;
       item.status = 'cleaned';

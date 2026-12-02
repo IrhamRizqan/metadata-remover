@@ -21,11 +21,26 @@ function decodeXmlEntities(value: string): string {
 
 function extractXmpField(xml: string, localNames: string[]): string | undefined {
   for (const local of localNames) {
-    // Attribute form: prefix:LocalName="value" or LocalName="value"
-    const attrRe = new RegExp(`(?:[a-zA-Z0-9_-]+:)?${local}\\s*=\\s*["']([^"']+)["']`, 'i');
+    // Attribute form: prefix:LocalName="value" or LocalName='value'
+    const attrRe = new RegExp(
+      `(?:^|[\\s<])(?:[a-zA-Z0-9_-]+:)?${local}\\s*=\\s*(?:"([^"]+)"|'([^']+)')`,
+      'i',
+    );
     const attrMatch = attrRe.exec(xml);
-    if (attrMatch?.[1]) {
-      return decodeXmlEntities(attrMatch[1]);
+    const attrVal = attrMatch?.[1] ?? attrMatch?.[2];
+    if (attrVal) {
+      return decodeXmlEntities(attrVal);
+    }
+
+    // Self-closing or open element with rdf:resource="..." (common for iptcExt:DigitalSourceType)
+    const resourceRe = new RegExp(
+      `<(?:[a-zA-Z0-9_-]+:)?${local}\\s+[^>]*?rdf:resource\\s*=\\s*(?:"([^"]+)"|'([^']+)')`,
+      'i',
+    );
+    const resMatch = resourceRe.exec(xml);
+    const resVal = resMatch?.[1] ?? resMatch?.[2];
+    if (resVal) {
+      return decodeXmlEntities(resVal);
     }
 
     // Element form: <prefix:LocalName ...>...<rdf:li>value</rdf:li>...</prefix:LocalName>
@@ -36,6 +51,10 @@ function extractXmpField(xml: string, localNames: string[]): string | undefined 
     const elemMatch = elemRe.exec(xml);
     if (elemMatch?.[1]) {
       const inner = elemMatch[1];
+      const liResMatch = /<rdf:li\s+[^>]*?rdf:resource\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(inner);
+      const liResVal = liResMatch?.[1] ?? liResMatch?.[2];
+      if (liResVal) return decodeXmlEntities(liResVal);
+
       const liMatch = /<rdf:li(?:\s[^>]*)?>([\s\S]*?)<\/rdf:li>/i.exec(inner);
       const text = (liMatch ? liMatch[1] : inner).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
       const decoded = decodeXmlEntities(text);
