@@ -1,6 +1,5 @@
-import { formatToMime } from '../core/detect';
 import type { MetadataEntry } from '../core/types';
-import { buildZip } from '../core/zip';
+import { buildZipBlob } from '../core/zip';
 import { AppStore, type FileItem } from './state';
 
 function formatBytes(bytes: number): string {
@@ -9,10 +8,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function triggerDownload(bytes: Uint8Array, fileName: string, mime: string): void {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: mime });
+function formatDuration(seconds: number): string {
+  const rounded = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -79,9 +82,18 @@ function renderCard(item: FileItem, store: AppStore): HTMLElement {
   const card = el('article', 'card');
   const main = el('div', 'card-main');
 
-  // Thumbnail
+  // Thumbnail (image or muted video poster frame)
   const thumb = el('div', 'thumb');
-  if (item.previewUrl) {
+  if (item.previewUrl && item.report?.mediaKind === 'video') {
+    const video = document.createElement('video');
+    video.src = item.previewUrl;
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.setAttribute('aria-label', item.fileName);
+    thumb.appendChild(video);
+    thumb.appendChild(el('span', 'thumb-badge', item.report.format.toUpperCase()));
+  } else if (item.previewUrl) {
     const img = document.createElement('img');
     img.src = item.previewUrl;
     img.alt = item.fileName;
@@ -96,18 +108,17 @@ function renderCard(item: FileItem, store: AppStore): HTMLElement {
   const titleRow = el('div', 'card-title-row');
   titleRow.appendChild(el('span', 'filename', item.fileName));
   if (item.report) {
-    const dim = item.report.dimensions
-      ? `${item.report.dimensions.width}×${item.report.dimensions.height}`
-      : 'unknown dims';
-    titleRow.appendChild(
-      el(
-        'span',
-        'meta-line',
-        `${item.report.format.toUpperCase()} · ${dim} · ${formatBytes(item.report.fileSize)}`,
-      ),
-    );
+    const parts: string[] = [item.report.format.toUpperCase()];
+    if (item.report.dimensions) {
+      parts.push(`${item.report.dimensions.width}×${item.report.dimensions.height}`);
+    }
+    if (item.report.durationSeconds !== undefined && item.report.durationSeconds > 0) {
+      parts.push(formatDuration(item.report.durationSeconds));
+    }
+    parts.push(formatBytes(item.report.fileSize));
+    titleRow.appendChild(el('span', 'meta-line', parts.join(' · ')));
   } else {
-    titleRow.appendChild(el('span', 'meta-line', formatBytes(item.bytes.length)));
+    titleRow.appendChild(el('span', 'meta-line', formatBytes(item.fileSize)));
   }
   info.appendChild(titleRow);
 
@@ -144,10 +155,16 @@ function renderCard(item: FileItem, store: AppStore): HTMLElement {
         item.cleanResult.bytesRemoved > 0
           ? `${formatBytes(item.cleanResult.originalBytes)} → ${formatBytes(item.cleanResult.cleanedBytes)} (−${formatBytes(item.cleanResult.bytesRemoved)})`
           : `${formatBytes(item.cleanResult.cleanedBytes)} (already minimal)`;
-      const pixelProof = item.cleanResult.pixelDigestMatched
-        ? 'Pixels 100% identical'
-        : 'Pixel digest mismatch';
-      info.appendChild(el('div', 'proof-line', `${deltaText} · ${pixelProof}`));
+      const losslessLabel =
+        item.cleanResult.mediaKind === 'video'
+          ? 'Media streams 100% identical'
+          : 'Pixels 100% identical';
+      const proofText = item.cleanResult.pixelDigestMatched
+        ? `${deltaText} · ${losslessLabel}`
+        : `${deltaText} · Stream digest mismatch`;
+      info.appendChild(
+        el('div', item.cleanResult.pixelDigestMatched ? 'proof-line' : 'notice-error', proofText),
+      );
     } else {
       if (item.report.aiCount > 0) {
         badges.appendChild(el('span', 'badge badge-ai', `AI Traces (${item.report.aiCount})`));
@@ -206,7 +223,7 @@ function renderCard(item: FileItem, store: AppStore): HTMLElement {
     cleanBtn.addEventListener('click', async () => {
       const res = await store.cleanItem(item.id);
       if (res) {
-        triggerDownload(res.output, res.outputFileName, formatToMime(res.format));
+        triggerBlobDownload(res.outputBlob, res.outputFileName);
       }
     });
     actions.appendChild(cleanBtn);
@@ -220,7 +237,7 @@ function renderCard(item: FileItem, store: AppStore): HTMLElement {
     const dlBtn = el('button', 'btn btn-primary', 'Download');
     dlBtn.type = 'button';
     dlBtn.addEventListener('click', () => {
-      triggerDownload(res.output, res.outputFileName, formatToMime(res.format));
+      triggerBlobDownload(res.outputBlob, res.outputFileName);
     });
     actions.appendChild(dlBtn);
   }
@@ -255,6 +272,8 @@ function renderCard(item: FileItem, store: AppStore): HTMLElement {
 
 export function mountApp(root: HTMLElement): void {
   const store = new AppStore();
+  let zipError: string | null = null;
+  let zipBusy = false;
 
   const shell = el('div', 'shell');
 
@@ -265,7 +284,7 @@ export function mountApp(root: HTMLElement): void {
   brand.appendChild(el('h1', undefined, 'PurePixel'));
   header.appendChild(brand);
   header.appendChild(
-    el('p', 'tagline', 'Lossless AI image metadata inspector & remover · 100% local in browser'),
+    el('p', 'tagline', 'Lossless AI image & video metadata inspector & remover · 100% local in browser'),
   );
   shell.appendChild(header);
 
@@ -273,10 +292,11 @@ export function mountApp(root: HTMLElement): void {
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
   fileInput.multiple = true;
-  fileInput.accept = 'image/png,image/jpeg,image/webp';
+  fileInput.accept = 'image/png,image/jpeg,image/webp,video/mp4,video/quicktime,.mp4,.mov';
   fileInput.className = 'sr-only';
   fileInput.addEventListener('change', () => {
     if (fileInput.files && fileInput.files.length > 0) {
+      zipError = null;
       void store.addFiles(Array.from(fileInput.files));
       fileInput.value = '';
     }
@@ -285,12 +305,14 @@ export function mountApp(root: HTMLElement): void {
   const dropzone = el('div', 'dropzone');
   dropzone.tabIndex = 0;
   dropzone.setAttribute('role', 'button');
-  dropzone.setAttribute('aria-label', 'Drop or choose PNG, JPEG, or WebP images');
-  dropzone.appendChild(el('p', 'dropzone-title', 'Drop PNG, JPEG, or WebP images here — or click to browse'));
+  dropzone.setAttribute('aria-label', 'Drop or choose PNG, JPEG, WebP, MP4, or MOV files');
+  dropzone.appendChild(
+    el('p', 'dropzone-title', 'Drop images or videos (PNG, JPEG, WebP, MP4, MOV) — or click to browse'),
+  );
   const sub = el('p', 'dropzone-sub');
-  sub.append('Or paste from clipboard with ');
+  sub.append('Or paste images with ');
   sub.appendChild(el('kbd', undefined, 'Ctrl+V'));
-  sub.append(' · No uploads · Zero pixel re-encoding');
+  sub.append(' · No uploads · Zero re-encoding');
   dropzone.appendChild(sub);
 
   dropzone.addEventListener('click', () => fileInput.click());
@@ -304,7 +326,7 @@ export function mountApp(root: HTMLElement): void {
   shell.appendChild(fileInput);
   shell.appendChild(dropzone);
 
-  // Dynamic body container (toolbar + file cards)
+  // Dynamic body container (toolbar + zip error + file cards)
   const dynamicHost = el('main');
   dynamicHost.style.display = 'flex';
   dynamicHost.style.flexDirection = 'column';
@@ -315,13 +337,13 @@ export function mountApp(root: HTMLElement): void {
   const footer = el(
     'footer',
     'footer',
-    'Runs 100% locally in your browser by stripping binary container metadata (C2PA, IPTC DigitalSourceType, XMP, EXIF, PNG prompt/workflow chunks) without decoding or re-encoding pixels. Invisible pixel-embedded watermarks (such as Google SynthID) are baked into pixel values and are not removed.',
+    'Runs 100% locally in your browser by stripping binary container metadata (C2PA, IPTC DigitalSourceType, XMP, EXIF, PNG prompts, MP4/MOV udta/meta/uuid) without re-encoding pixels or video/audio streams. Visible corner logos and invisible pixel/audio watermarks (such as Google SynthID) are baked into media streams and are not removed.',
   );
   shell.appendChild(footer);
 
   // Full-window drag overlay
   const overlay = el('div', 'drag-overlay');
-  overlay.appendChild(el('div', 'drag-overlay-box', 'Drop images to inspect & clean locally'));
+  overlay.appendChild(el('div', 'drag-overlay-box', 'Drop images or videos to inspect & clean locally'));
 
   root.replaceChildren(shell, overlay);
 
@@ -352,6 +374,7 @@ export function mountApp(root: HTMLElement): void {
     dropzone.classList.remove('is-dragging');
     const files = e.dataTransfer?.files;
     if (files && files.length > 0) {
+      zipError = null;
       void store.addFiles(Array.from(files));
     }
   });
@@ -368,6 +391,7 @@ export function mountApp(root: HTMLElement): void {
     }
     if (files.length > 0) {
       e.preventDefault();
+      zipError = null;
       void store.addFiles(files);
     }
   });
@@ -377,7 +401,10 @@ export function mountApp(root: HTMLElement): void {
     const settings = store.getSettings();
     dynamicHost.replaceChildren();
 
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      zipError = null;
+      return;
+    }
 
     // Toolbar
     const toolbar = el('section', 'toolbar');
@@ -390,7 +417,7 @@ export function mountApp(root: HTMLElement): void {
     iccBox.addEventListener('change', () => {
       void store.setKeepIccProfile(iccBox.checked);
     });
-    iccLabel.append(iccBox, 'Keep ICC color profile');
+    iccLabel.append(iccBox, 'Keep ICC color profile (images)');
     toggles.appendChild(iccLabel);
 
     const autoLabel = el('label', 'toggle');
@@ -419,16 +446,31 @@ export function mountApp(root: HTMLElement): void {
     }
 
     if (cleanedItems.length >= 2) {
-      const zipBtn = el('button', 'btn btn-primary', `Download All (.zip · ${cleanedItems.length})`);
+      const zipBtn = el(
+        'button',
+        'btn btn-primary',
+        zipBusy ? 'Packing ZIP...' : `Download All (.zip · ${cleanedItems.length})`,
+      );
       zipBtn.type = 'button';
-      zipBtn.addEventListener('click', () => {
-        const zipBytes = buildZip(
-          cleanedItems.map((it) => ({
-            name: it.cleanResult!.outputFileName,
-            data: it.cleanResult!.output,
-          })),
-        );
-        triggerDownload(zipBytes, 'purepixel-cleaned.zip', 'application/zip');
+      zipBtn.disabled = zipBusy;
+      zipBtn.addEventListener('click', async () => {
+        zipBusy = true;
+        zipError = null;
+        render();
+        try {
+          const zipBlob = await buildZipBlob(
+            cleanedItems.map((it) => ({
+              name: it.cleanResult!.outputFileName,
+              data: it.cleanResult!.outputBlob,
+            })),
+          );
+          triggerBlobDownload(zipBlob, 'purepixel-cleaned.zip');
+        } catch (err) {
+          zipError = err instanceof Error ? err.message : 'Unable to create ZIP archive.';
+        } finally {
+          zipBusy = false;
+          render();
+        }
       });
       batchActions.appendChild(zipBtn);
     } else if (cleanedItems.length === 1 && readyCount === 0) {
@@ -436,18 +478,25 @@ export function mountApp(root: HTMLElement): void {
       dlSingleBtn.type = 'button';
       dlSingleBtn.addEventListener('click', () => {
         const res = cleanedItems[0].cleanResult!;
-        triggerDownload(res.output, res.outputFileName, formatToMime(res.format));
+        triggerBlobDownload(res.outputBlob, res.outputFileName);
       });
       batchActions.appendChild(dlSingleBtn);
     }
 
     const clearBtn = el('button', 'btn', 'Clear All');
     clearBtn.type = 'button';
-    clearBtn.addEventListener('click', () => store.clearAll());
+    clearBtn.addEventListener('click', () => {
+      zipError = null;
+      store.clearAll();
+    });
     batchActions.appendChild(clearBtn);
 
     toolbar.appendChild(batchActions);
     dynamicHost.appendChild(toolbar);
+
+    if (zipError) {
+      dynamicHost.appendChild(el('div', 'notice-error', zipError));
+    }
 
     // File cards
     const list = el('section', 'list');

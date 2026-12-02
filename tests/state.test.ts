@@ -1,6 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AppStore } from '../src/ui/state';
-import { asciiBytes, buildPngFixture } from './fixtures';
+import {
+  asciiBytes,
+  buildMp4Fixture,
+  buildPngFixture,
+  C2PA_UUID_BYTES,
+  makeUuidBox,
+} from './fixtures';
 
 describe('AppStore batch state & lifecycle', () => {
   it('isolates corrupt files from valid files in the same batch (Review Focus #5)', async () => {
@@ -139,5 +145,43 @@ describe('AppStore batch state & lifecycle', () => {
     // Must never end up cleaned with iccPreserved=true while keepIccProfile is false
     expect(item.status).toBe('ready');
     expect(item.cleanResult).toBeNull();
+  });
+
+  it('handles mixed PNG + MP4 batches without reading whole video via arrayBuffer() and keeps cleaned video intact when ICC toggles (Review Focus #5)', async () => {
+    const store = new AppStore({
+      createObjectUrl: () => 'blob:mock',
+      revokeObjectUrl: vi.fn(),
+    });
+
+    const pngBytes = buildPngFixture({
+      extraChunks: [{ type: 'caBX', data: asciiBytes('jumb c2pa OpenAI') }],
+    });
+    const { bytes: mp4Bytes } = buildMp4Fixture({
+      topLevelBeforeMoov: [makeUuidBox(C2PA_UUID_BYTES, asciiBytes('jumb c2pa OpenAI Sora'))],
+    });
+
+    const pngFile = new File([new Uint8Array(pngBytes)], 'pic.png', { type: 'image/png' });
+    const mp4File = new File([new Uint8Array(mp4Bytes)], 'clip.mp4', { type: 'video/mp4' });
+    // Ensure whole-file arrayBuffer() is never called on video ingestion
+    const wholeArrayBufferSpy = vi.spyOn(mp4File, 'arrayBuffer');
+
+    await store.addFiles([pngFile, mp4File]);
+    expect(wholeArrayBufferSpy).not.toHaveBeenCalled();
+
+    const items = store.getItems();
+    expect(items).toHaveLength(2);
+    expect(items[0].report?.mediaKind).toBe('image');
+    expect(items[1].report?.mediaKind).toBe('video');
+    expect(items[1].report?.aiCount).toBe(1);
+
+    await store.cleanAll();
+    expect(items[0].status).toBe('cleaned');
+    expect(items[1].status).toBe('cleaned');
+
+    // Toggling Keep ICC color profile resets image item only, NOT cleaned video item!
+    await store.setKeepIccProfile(false);
+    expect(store.getItems()[0].status).toBe('ready');
+    expect(store.getItems()[1].status).toBe('cleaned');
+    expect(store.getItems()[1].cleanResult?.outputBlob.size).toBeGreaterThan(0);
   });
 });

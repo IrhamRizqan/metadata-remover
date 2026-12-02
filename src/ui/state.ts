@@ -1,5 +1,6 @@
 import { formatToMime } from '../core/detect';
-import { cleanImage, inspectImage } from '../core/engine';
+import { cleanMedia, inspectMedia } from '../core/engine';
+import { BlobByteSource, MemoryByteSource, type ByteSource } from '../core/source';
 import { ImageParseError, type CleanResult, type InspectionReport } from '../core/types';
 
 export type FileItemStatus = 'inspecting' | 'ready' | 'cleaning' | 'cleaned' | 'error';
@@ -7,7 +8,8 @@ export type FileItemStatus = 'inspecting' | 'ready' | 'cleaning' | 'cleaned' | '
 export interface FileItem {
   id: string;
   fileName: string;
-  bytes: Uint8Array;
+  fileSize: number;
+  source: ByteSource;
   previewUrl: string | null;
   status: FileItemStatus;
   report: InspectionReport | null;
@@ -71,38 +73,52 @@ export class AppStore {
   }
 
   async addFiles(files: File[]): Promise<void> {
-    const entries: Array<{ name: string; bytes: Uint8Array; readError?: string }> = [];
+    const entries: Array<{ name: string; source: ByteSource; previewBlob?: Blob; readError?: string }> = [];
+
     for (const file of files) {
-      const name = file.name || 'pasted-image';
-      try {
-        const buffer = await file.arrayBuffer();
-        entries.push({ name, bytes: new Uint8Array(buffer) });
-      } catch {
+      const name = file.name || 'pasted-media';
+      // Real browser File/Blob supports slice() — wrap lazily without reading whole file into RAM
+      if (typeof file.slice === 'function') {
         entries.push({
           name,
-          bytes: new Uint8Array(0),
-          readError: 'Could not read file (folders and unreadable files cannot be processed).',
+          source: new BlobByteSource(file),
+          previewBlob: file,
         });
+      } else {
+        try {
+          const buffer = await file.arrayBuffer();
+          entries.push({ name, source: new MemoryByteSource(new Uint8Array(buffer)) });
+        } catch {
+          entries.push({
+            name,
+            source: new MemoryByteSource(new Uint8Array(0)),
+            readError: 'Could not read file (folders and unreadable files cannot be processed).',
+          });
+        }
       }
     }
-    await this.addEntriesInternal(entries);
+
+    await this.addSourcesInternal(entries);
   }
 
   async addEntries(entries: Array<{ name: string; bytes: Uint8Array }>): Promise<void> {
-    await this.addEntriesInternal(entries);
+    await this.addSourcesInternal(
+      entries.map((e) => ({ name: e.name, source: new MemoryByteSource(e.bytes) })),
+    );
   }
 
-  private async addEntriesInternal(
-    entries: Array<{ name: string; bytes: Uint8Array; readError?: string }>,
+  private async addSourcesInternal(
+    entries: Array<{ name: string; source: ByteSource; previewBlob?: Blob; readError?: string }>,
   ): Promise<void> {
-    const inspectIds: string[] = [];
+    const queued: Array<{ id: string; previewBlob?: Blob }> = [];
 
     for (const entry of entries) {
       const id = `item-${this.nextId++}`;
       const item: FileItem = {
         id,
         fileName: entry.name,
-        bytes: entry.bytes,
+        fileSize: entry.source.size,
+        source: entry.source,
         previewUrl: null,
         status: entry.readError ? 'error' : 'inspecting',
         report: null,
@@ -112,35 +128,38 @@ export class AppStore {
       };
       this.items.push(item);
       if (!entry.readError) {
-        inspectIds.push(id);
+        queued.push({ id, previewBlob: entry.previewBlob });
       }
     }
 
     this.emit();
 
-    for (let i = 0; i < inspectIds.length; i++) {
+    for (let i = 0; i < queued.length; i++) {
       if (i > 0 && i % 4 === 0) {
         await yieldToEventLoop();
       }
-      await this.inspectAndMaybeAutoClean(inspectIds[i]);
+      await this.inspectAndMaybeAutoClean(queued[i].id, queued[i].previewBlob);
     }
   }
 
-  private async inspectAndMaybeAutoClean(id: string): Promise<void> {
+  private async inspectAndMaybeAutoClean(id: string, previewBlob?: Blob): Promise<void> {
     const item = this.items.find((it) => it.id === id);
     if (!item) return;
 
     try {
-      const report = await inspectImage(item.bytes);
-      // Item may have been removed while inspecting asynchronously
+      const report = await inspectMedia(item.source);
       if (!this.items.includes(item)) return;
 
       item.report = report;
       item.status = 'ready';
-      const copy = new Uint8Array(item.bytes.byteLength);
-      copy.set(item.bytes);
-      const blob = new Blob([copy], { type: formatToMime(report.format) });
-      item.previewUrl = this.urls.createObjectUrl(blob);
+
+      const blobForPreview =
+        previewBlob && previewBlob.type === formatToMime(report.format)
+          ? previewBlob
+          : new Blob([item.source.toBlobPart(0, item.source.size)], {
+              type: formatToMime(report.format),
+            });
+      item.previewUrl = this.urls.createObjectUrl(blobForPreview);
       this.emit();
 
       if (this.settings.autoClean) {
@@ -149,12 +168,15 @@ export class AppStore {
     } catch (err) {
       if (!this.items.includes(item)) return;
       item.status = 'error';
-      item.errorMessage =
-        err instanceof ImageParseError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : 'Unable to parse image file.';
+      if (err instanceof ImageParseError) {
+        item.errorMessage = err.message;
+      } else if (err instanceof DOMException && err.name === 'NotReadableError') {
+        item.errorMessage = 'Could not read file (folders and unreadable files cannot be processed).';
+      } else if (err instanceof Error) {
+        item.errorMessage = err.message;
+      } else {
+        item.errorMessage = 'Unable to parse media file.';
+      }
       this.emit();
     }
   }
@@ -170,15 +192,15 @@ export class AppStore {
     this.emit();
 
     try {
-      const result = await cleanImage(
-        item.bytes,
+      const result = await cleanMedia(
+        item.source,
         { keepIccProfile: keepIccSnapshot },
         item.fileName,
       );
       if (!this.items.includes(item)) return null;
 
-      // Discard stale result if keepIccProfile changed while cleanImage was in flight
-      if (this.settings.keepIccProfile !== keepIccSnapshot) {
+      // Discard stale image result if keepIccProfile changed while cleanMedia was in flight
+      if (result.mediaKind === 'image' && this.settings.keepIccProfile !== keepIccSnapshot) {
         item.cleanResult = null;
         item.status = 'ready';
         this.emit();
@@ -195,7 +217,7 @@ export class AppStore {
     } catch (err) {
       if (!this.items.includes(item)) return null;
       item.status = 'error';
-      item.errorMessage = err instanceof Error ? err.message : 'Failed to clean image.';
+      item.errorMessage = err instanceof Error ? err.message : 'Failed to clean media file.';
       this.emit();
       return null;
     }
@@ -243,7 +265,8 @@ export class AppStore {
     this.settings.keepIccProfile = value;
 
     for (const item of this.items) {
-      if (item.status === 'cleaned') {
+      // ICC toggle applies only to image items, not videos
+      if (item.status === 'cleaned' && item.report?.mediaKind === 'image') {
         item.cleanResult = null;
         item.status = 'ready';
       }
