@@ -1,6 +1,8 @@
-import { detectFormat, formatToExtension, formatToMime } from './detect';
+import { detectFormat, formatToExtension, formatToMime, isVideoFormat } from './detect';
 import { inspectJpeg, stripJpeg } from './jpeg';
+import { inspectMp4, stripMp4 } from './mp4';
 import { inspectPng, stripPng } from './png';
+import { BlobByteSource, toByteSource, type ByteSource } from './source';
 import {
   ImageParseError,
   type CleanOptions,
@@ -17,7 +19,7 @@ export function buildCleanFileName(originalName: string, format: MediaFormat): s
   const dotIdx = baseName.lastIndexOf('.');
   let stem = dotIdx > 0 ? baseName.slice(0, dotIdx) : baseName;
   stem = stem.trim();
-  if (!stem) stem = 'image';
+  if (!stem) stem = isVideoFormat(format) ? 'video' : 'image';
 
   if (/-clean$/i.test(stem)) {
     return `${stem}.${ext}`;
@@ -25,52 +27,78 @@ export function buildCleanFileName(originalName: string, format: MediaFormat): s
   return `${stem}-clean.${ext}`;
 }
 
-export async function inspectImage(bytes: Uint8Array): Promise<InspectionReport> {
-  if (bytes.length === 0) {
+export async function inspectMedia(input: ByteSource | Uint8Array | Blob): Promise<InspectionReport> {
+  const source = toByteSource(input);
+  if (source.size === 0) {
     throw new ImageParseError('EMPTY_FILE', 'File is empty (0 bytes).');
   }
 
-  const format = detectFormat(bytes);
-  if (!format || format === 'mp4' || format === 'mov') {
+  const head = await source.sliceBytes(0, Math.min(source.size, 64));
+  const format = detectFormat(head);
+  if (!format) {
     throw new ImageParseError(
       'UNSUPPORTED_FORMAT',
-      'Unsupported file format. Only PNG, JPEG, WebP, MP4, and MOV files are supported.',
+      'Unsupported file format. Supported formats: PNG, JPEG, WebP, MP4, and MOV.',
     );
   }
 
+  if (isVideoFormat(format)) {
+    return inspectMp4(source, format);
+  }
+
+  const fullBytes = input instanceof Uint8Array ? input : await source.sliceBytes(0, source.size);
   switch (format) {
     case 'png':
-      return inspectPng(bytes);
+      return inspectPng(fullBytes);
     case 'jpeg':
-      return inspectJpeg(bytes);
+      return inspectJpeg(fullBytes);
     case 'webp':
-      return inspectWebp(bytes);
+      return inspectWebp(fullBytes);
   }
 }
 
-export async function cleanImage(
-  bytes: Uint8Array,
+export async function cleanMedia(
+  input: ByteSource | Uint8Array | Blob,
   options: CleanOptions,
-  originalName = 'image',
+  originalName = 'media',
 ): Promise<CleanResult> {
-  const before = await inspectImage(bytes);
+  const source = toByteSource(input);
+  const before = await inspectMedia(source);
 
+  if (isVideoFormat(before.format)) {
+    const outputBlob = await stripMp4(source, before.format);
+    const after = await inspectMp4(new BlobByteSource(outputBlob), before.format);
+    return {
+      format: before.format,
+      mediaKind: 'video',
+      originalBytes: source.size,
+      cleanedBytes: outputBlob.size,
+      bytesRemoved: Math.max(0, source.size - outputBlob.size),
+      output: new Uint8Array(0),
+      outputBlob,
+      outputFileName: buildCleanFileName(originalName, before.format),
+      before,
+      after,
+      pixelDigestMatched: before.pixelDigest === after.pixelDigest,
+      iccPreserved: false,
+    };
+  }
+
+  const fullBytes = input instanceof Uint8Array ? input : await source.sliceBytes(0, source.size);
   let output: Uint8Array;
   switch (before.format) {
     case 'png':
-      output = stripPng(bytes, options);
+      output = stripPng(fullBytes, options);
       break;
     case 'jpeg':
-      output = stripJpeg(bytes, options);
+      output = stripJpeg(fullBytes, options);
       break;
     case 'webp':
-      output = stripWebp(bytes, options);
+      output = stripWebp(fullBytes, options);
       break;
-    default:
-      throw new ImageParseError('UNSUPPORTED_FORMAT', 'Unsupported image format.');
   }
 
-  const after = await inspectImage(output);
+  const after = await inspectMedia(output);
   const copy = new Uint8Array(output.byteLength);
   copy.set(output);
   const outputBlob = new Blob([copy], { type: formatToMime(before.format) });
@@ -78,9 +106,9 @@ export async function cleanImage(
   return {
     format: before.format,
     mediaKind: 'image',
-    originalBytes: bytes.length,
+    originalBytes: fullBytes.length,
     cleanedBytes: output.length,
-    bytesRemoved: Math.max(0, bytes.length - output.length),
+    bytesRemoved: Math.max(0, fullBytes.length - output.length),
     output,
     outputBlob,
     outputFileName: buildCleanFileName(originalName, before.format),
@@ -89,4 +117,16 @@ export async function cleanImage(
     pixelDigestMatched: before.pixelDigest === after.pixelDigest,
     iccPreserved: options.keepIccProfile && after.hasIccProfile,
   };
+}
+
+export async function inspectImage(bytes: Uint8Array): Promise<InspectionReport> {
+  return inspectMedia(bytes);
+}
+
+export async function cleanImage(
+  bytes: Uint8Array,
+  options: CleanOptions,
+  originalName = 'image',
+): Promise<CleanResult> {
+  return cleanMedia(bytes, options, originalName);
 }
