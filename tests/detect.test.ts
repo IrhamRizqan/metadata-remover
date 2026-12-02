@@ -1,7 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { crc32, digestChunks } from '../src/core/hash';
-import { detectFormat, readDimensions, formatToExtension, formatToMime } from '../src/core/detect';
-import { buildPngFixture, buildJpegFixture, buildWebpFixture } from './fixtures';
+import { crc32, crc32Update, digestChunks, digestByteRanges } from '../src/core/hash';
+import { detectFormat, readDimensions, formatToExtension, formatToMime, isVideoFormat } from '../src/core/detect';
+import { BlobByteSource, MemoryByteSource } from '../src/core/source';
+import { asciiBytes, buildPngFixture, buildJpegFixture, buildWebpFixture, concatBytes } from './fixtures';
+
+function makeFtypBox(majorBrand: string, compatibleBrands: string[] = []): Uint8Array {
+  const payload = concatBytes([
+    asciiBytes(majorBrand),
+    new Uint8Array([0, 0, 2, 0]),
+    ...compatibleBrands.map((b) => asciiBytes(b)),
+  ]);
+  const out = new Uint8Array(8 + payload.length);
+  new DataView(out.buffer).setUint32(0, out.length, false);
+  out.set(asciiBytes('ftyp'), 4);
+  out.set(payload, 8);
+  return out;
+}
 
 describe('hash & format detection', () => {
   it('computes standard IEEE CRC-32 ("123456789" === 0xcbf43926)', () => {
@@ -45,5 +59,41 @@ describe('hash & format detection', () => {
     expect(formatToExtension('png')).toBe('png');
     expect(formatToExtension('webp')).toBe('webp');
     expect(formatToMime('jpeg')).toBe('image/jpeg');
+  });
+
+  it('detects MP4 and MOV brands and rejects non-video ISOBMFF containers (HEIC, AVIF, avis, M4A, JP2, CR3) (Review Focus #1)', () => {
+    expect(detectFormat(makeFtypBox('isom', ['iso2', 'avc1', 'mp41']))).toBe('mp4');
+    expect(detectFormat(makeFtypBox('mp42', ['isom']))).toBe('mp4');
+    expect(detectFormat(makeFtypBox('qt  ', ['qt  ']))).toBe('mov');
+    expect(isVideoFormat('mp4')).toBe(true);
+    expect(isVideoFormat('mov')).toBe(true);
+    expect(isVideoFormat('png')).toBe(false);
+    expect(formatToExtension('mp4')).toBe('mp4');
+    expect(formatToExtension('mov')).toBe('mov');
+    expect(formatToMime('mp4')).toBe('video/mp4');
+    expect(formatToMime('mov')).toBe('video/quicktime');
+
+    // Non-video ISOBMFF brands MUST be rejected (even when listing isom/mp41 in compatible brands!)
+    expect(detectFormat(makeFtypBox('heic', ['mif1', 'heic']))).toBeNull();
+    expect(detectFormat(makeFtypBox('avif', ['avif', 'mif1']))).toBeNull();
+    expect(detectFormat(makeFtypBox('avis', ['avif', 'msf1', 'isom']))).toBeNull();
+    expect(detectFormat(makeFtypBox('M4A ', ['isom', 'iso2', 'M4A ']))).toBeNull();
+    expect(detectFormat(makeFtypBox('jp2 ', ['jp2 ']))).toBeNull();
+    expect(detectFormat(makeFtypBox('crx ', ['isom']))).toBeNull();
+  });
+
+  it('streams CRC-32 and range digests identically across MemoryByteSource and BlobByteSource', async () => {
+    const raw = new TextEncoder().encode('123456789');
+    let state = 0xffffffff;
+    state = crc32Update(state, raw.subarray(0, 4));
+    state = crc32Update(state, raw.subarray(4));
+    expect((state ^ 0xffffffff) >>> 0).toBe(crc32(raw));
+
+    const mem = new MemoryByteSource(raw);
+    const blob = new BlobByteSource(new Blob([raw]));
+    const d1 = await digestByteRanges(mem, [{ start: 0, end: 5 }, { start: 5, end: 9 }]);
+    const d2 = await digestByteRanges(blob, [{ start: 0, end: 9 }]);
+    expect(d1).toBe(d2);
+    expect(d1).toBe(digestChunks([raw]));
   });
 });

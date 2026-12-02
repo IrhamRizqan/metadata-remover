@@ -318,6 +318,7 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
 
   return {
     format: 'jpeg',
+    mediaKind: 'image',
     dimensions: readDimensions(bytes, 'jpeg'),
     fileSize: bytes.length,
     entries,

@@ -271,6 +271,7 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
 
   return {
     format: 'png',
+    mediaKind: 'image',
     dimensions: readDimensions(bytes, 'png'),
     fileSize: bytes.length,
     entries,

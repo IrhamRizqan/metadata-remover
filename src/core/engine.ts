@@ -1,16 +1,16 @@
-import { detectFormat, formatToExtension } from './detect';
+import { detectFormat, formatToExtension, formatToMime } from './detect';
 import { inspectJpeg, stripJpeg } from './jpeg';
 import { inspectPng, stripPng } from './png';
 import {
   ImageParseError,
   type CleanOptions,
   type CleanResult,
-  type ImageFormat,
   type InspectionReport,
+  type MediaFormat,
 } from './types';
 import { inspectWebp, stripWebp } from './webp';
 
-export function buildCleanFileName(originalName: string, format: ImageFormat): string {
+export function buildCleanFileName(originalName: string, format: MediaFormat): string {
   const ext = formatToExtension(format);
   const trimmed = originalName.trim();
   const baseName = trimmed.replace(/^.*[\\/]/, '');
@@ -31,10 +31,10 @@ export async function inspectImage(bytes: Uint8Array): Promise<InspectionReport>
   }
 
   const format = detectFormat(bytes);
-  if (!format) {
+  if (!format || format === 'mp4' || format === 'mov') {
     throw new ImageParseError(
       'UNSUPPORTED_FORMAT',
-      'Unsupported file format. Only PNG, JPEG, and WebP images are supported.',
+      'Unsupported file format. Only PNG, JPEG, WebP, MP4, and MOV files are supported.',
     );
   }
 
@@ -66,16 +66,23 @@ export async function cleanImage(
     case 'webp':
       output = stripWebp(bytes, options);
       break;
+    default:
+      throw new ImageParseError('UNSUPPORTED_FORMAT', 'Unsupported image format.');
   }
 
   const after = await inspectImage(output);
+  const copy = new Uint8Array(output.byteLength);
+  copy.set(output);
+  const outputBlob = new Blob([copy], { type: formatToMime(before.format) });
 
   return {
     format: before.format,
+    mediaKind: 'image',
     originalBytes: bytes.length,
     cleanedBytes: output.length,
     bytesRemoved: Math.max(0, bytes.length - output.length),
     output,
+    outputBlob,
     outputFileName: buildCleanFileName(originalName, before.format),
     before,
     after,

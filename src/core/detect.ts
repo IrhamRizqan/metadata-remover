@@ -1,8 +1,67 @@
-import type { ImageDimensions, ImageFormat } from './types';
+import type { ImageDimensions, MediaFormat, VideoFormat } from './types';
 
 export const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-export function detectFormat(bytes: Uint8Array): ImageFormat | null {
+const NON_VIDEO_ISOBMFF_BRANDS = new Set([
+  'heic',
+  'heix',
+  'hevc',
+  'hevx',
+  'heim',
+  'heis',
+  'mif1',
+  'msf1',
+  'avif',
+  'avis',
+  'M4A ',
+  'M4B ',
+  'M4P ',
+  'jp2 ',
+  'jpx ',
+  'crx ',
+]);
+
+const MP4_VIDEO_BRANDS = new Set([
+  'isom',
+  'iso2',
+  'iso3',
+  'iso4',
+  'iso5',
+  'iso6',
+  'mp41',
+  'mp42',
+  'mp71',
+  'avc1',
+  'hev1',
+  'hvc1',
+  'av01',
+  'M4V ',
+  'M4VH',
+  'M4VP',
+  'dash',
+  'msdh',
+  'msix',
+  'f4v ',
+  '3gp4',
+  '3gp5',
+  '3gp6',
+  '3g2a',
+]);
+
+function readFourCC(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(
+    bytes[offset],
+    bytes[offset + 1],
+    bytes[offset + 2],
+    bytes[offset + 3],
+  );
+}
+
+export function isVideoFormat(format: MediaFormat): format is VideoFormat {
+  return format === 'mp4' || format === 'mov';
+}
+
+export function detectFormat(bytes: Uint8Array): MediaFormat | null {
   if (bytes.length >= 8) {
     let isPng = true;
     for (let i = 0; i < 8; i++) {
@@ -32,10 +91,60 @@ export function detectFormat(bytes: Uint8Array): ImageFormat | null {
     return 'webp';
   }
 
+  if (
+    bytes.length >= 16 &&
+    bytes[4] === 0x66 && // f
+    bytes[5] === 0x74 && // t
+    bytes[6] === 0x79 && // y
+    bytes[7] === 0x70 // p
+  ) {
+    return detectIsobmffVideo(bytes);
+  }
+
   return null;
 }
 
-export function formatToExtension(format: ImageFormat): 'png' | 'jpg' | 'webp' {
+function detectIsobmffVideo(bytes: Uint8Array): VideoFormat | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const rawSize = view.getUint32(0, false);
+  let headerSize = 8;
+  let boxSize = rawSize;
+
+  if (rawSize === 1) {
+    if (bytes.length < 24) return null;
+    const hi = view.getUint32(8, false);
+    const lo = view.getUint32(12, false);
+    boxSize = hi * 0x100000000 + lo;
+    headerSize = 16;
+  }
+
+  if (boxSize !== 0 && boxSize < headerSize + 8) return null;
+
+  const majorBrand = readFourCC(bytes, headerSize);
+  if (NON_VIDEO_ISOBMFF_BRANDS.has(majorBrand)) {
+    return null;
+  }
+  if (majorBrand === 'qt  ') {
+    return 'mov';
+  }
+  if (MP4_VIDEO_BRANDS.has(majorBrand)) {
+    return 'mp4';
+  }
+
+  // Check compatible brands (after 4-byte majorBrand + 4-byte minorVersion)
+  const scanLimit = Math.min(bytes.length, boxSize === 0 ? 64 : Math.min(boxSize, 64));
+  let offset = headerSize + 8;
+  while (offset + 4 <= scanLimit) {
+    const brand = readFourCC(bytes, offset);
+    if (brand === 'qt  ') return 'mov';
+    if (MP4_VIDEO_BRANDS.has(brand)) return 'mp4';
+    offset += 4;
+  }
+
+  return null;
+}
+
+export function formatToExtension(format: MediaFormat): 'png' | 'jpg' | 'webp' | 'mp4' | 'mov' {
   switch (format) {
     case 'png':
       return 'png';
@@ -43,10 +152,16 @@ export function formatToExtension(format: ImageFormat): 'png' | 'jpg' | 'webp' {
       return 'jpg';
     case 'webp':
       return 'webp';
+    case 'mp4':
+      return 'mp4';
+    case 'mov':
+      return 'mov';
   }
 }
 
-export function formatToMime(format: ImageFormat): 'image/png' | 'image/jpeg' | 'image/webp' {
+export function formatToMime(
+  format: MediaFormat,
+): 'image/png' | 'image/jpeg' | 'image/webp' | 'video/mp4' | 'video/quicktime' {
   switch (format) {
     case 'png':
       return 'image/png';
@@ -54,10 +169,14 @@ export function formatToMime(format: ImageFormat): 'image/png' | 'image/jpeg' | 
       return 'image/jpeg';
     case 'webp':
       return 'image/webp';
+    case 'mp4':
+      return 'video/mp4';
+    case 'mov':
+      return 'video/quicktime';
   }
 }
 
-export function readDimensions(bytes: Uint8Array, format: ImageFormat): ImageDimensions | null {
+export function readDimensions(bytes: Uint8Array, format: MediaFormat): ImageDimensions | null {
   switch (format) {
     case 'png':
       return readPngDimensions(bytes);
@@ -65,11 +184,13 @@ export function readDimensions(bytes: Uint8Array, format: ImageFormat): ImageDim
       return readJpegDimensions(bytes);
     case 'webp':
       return readWebpDimensions(bytes);
+    case 'mp4':
+    case 'mov':
+      return null;
   }
 }
 
 function readPngDimensions(bytes: Uint8Array): ImageDimensions | null {
-  // 8-byte sig + 4-byte length + 4-byte 'IHDR' + 8-byte width/height = 24 bytes minimum
   if (bytes.length < 24) return null;
   if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
     return null;
@@ -121,20 +242,17 @@ function readWebpDimensions(bytes: Uint8Array): ImageDimensions | null {
   let offset = 12;
 
   while (offset + 8 <= bytes.length) {
-    const fourCC = String.fromCharCode(
-      bytes[offset],
-      bytes[offset + 1],
-      bytes[offset + 2],
-      bytes[offset + 3],
-    );
+    const fourCC = readFourCC(bytes, offset);
     const size = view.getUint32(offset + 4, true);
     const payloadStart = offset + 8;
     const payloadEnd = payloadStart + size;
     if (payloadEnd > bytes.length) return null;
 
     if (fourCC === 'VP8X' && size >= 10) {
-      const width = 1 + (bytes[payloadStart + 4] | (bytes[payloadStart + 5] << 8) | (bytes[payloadStart + 6] << 16));
-      const height = 1 + (bytes[payloadStart + 7] | (bytes[payloadStart + 8] << 8) | (bytes[payloadStart + 9] << 16));
+      const width =
+        1 + (bytes[payloadStart + 4] | (bytes[payloadStart + 5] << 8) | (bytes[payloadStart + 6] << 16));
+      const height =
+        1 + (bytes[payloadStart + 7] | (bytes[payloadStart + 8] << 8) | (bytes[payloadStart + 9] << 16));
       return { width, height };
     }
 
@@ -145,7 +263,13 @@ function readWebpDimensions(bytes: Uint8Array): ImageDimensions | null {
       return { width, height };
     }
 
-    if (fourCC === 'VP8 ' && size >= 10 && bytes[payloadStart + 3] === 0x9d && bytes[payloadStart + 4] === 0x01 && bytes[payloadStart + 5] === 0x2a) {
+    if (
+      fourCC === 'VP8 ' &&
+      size >= 10 &&
+      bytes[payloadStart + 3] === 0x9d &&
+      bytes[payloadStart + 4] === 0x01 &&
+      bytes[payloadStart + 5] === 0x2a
+    ) {
       const width = view.getUint16(payloadStart + 6, true) & 0x3fff;
       const height = view.getUint16(payloadStart + 8, true) & 0x3fff;
       return width > 0 && height > 0 ? { width, height } : null;

@@ -183,6 +183,7 @@ export function inspectWebp(bytes: Uint8Array): InspectionReport {
 
   return {
     format: 'webp',
+    mediaKind: 'image',
     dimensions: readDimensions(bytes, 'webp'),
     fileSize: bytes.length,
     entries,

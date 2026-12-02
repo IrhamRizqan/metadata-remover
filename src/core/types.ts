@@ -1,4 +1,7 @@
 export type ImageFormat = 'png' | 'jpeg' | 'webp';
+export type VideoFormat = 'mp4' | 'mov';
+export type MediaFormat = ImageFormat | VideoFormat;
+export type MediaKind = 'image' | 'video';
 
 export type MetadataCategory = 'ai' | 'other';
 
@@ -29,8 +32,10 @@ export interface ImageDimensions {
 }
 
 export interface InspectionReport {
-  format: ImageFormat;
+  format: MediaFormat;
+  mediaKind: MediaKind;
   dimensions: ImageDimensions | null;
+  durationSeconds?: number;
   fileSize: number;
   entries: MetadataEntry[];
   aiCount: number;
@@ -46,11 +51,13 @@ export interface CleanOptions {
 }
 
 export interface CleanResult {
-  format: ImageFormat;
+  format: MediaFormat;
+  mediaKind: MediaKind;
   originalBytes: number;
   cleanedBytes: number;
   bytesRemoved: number;
   output: Uint8Array;
+  outputBlob: Blob;
   outputFileName: string;
   before: InspectionReport;
   after: InspectionReport;

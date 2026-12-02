@@ -285,3 +285,216 @@ export function buildMinimalTiffExif(options: {
 
   return concatBytes([header, ifd, ...extraParts]);
 }
+
+export const C2PA_UUID_BYTES = new Uint8Array([
+  0xd8, 0xfe, 0xc3, 0xd6, 0x1b, 0x0e, 0x48, 0x3c,
+  0x92, 0x97, 0x58, 0x28, 0x87, 0x7e, 0xc4, 0x81,
+]);
+
+export const XMP_UUID_BYTES = new Uint8Array([
+  0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8,
+  0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac,
+]);
+
+export function makeIsoBox(type: string, payload: Uint8Array): Uint8Array {
+  const out = new Uint8Array(8 + payload.length);
+  new DataView(out.buffer).setUint32(0, out.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i) & 0xff;
+  out.set(payload, 8);
+  return out;
+}
+
+export function makeIsoFullBox(
+  type: string,
+  version: number,
+  flags: number,
+  payload: Uint8Array,
+): Uint8Array {
+  const body = new Uint8Array(4 + payload.length);
+  body[0] = version & 0xff;
+  body[1] = (flags >>> 16) & 0xff;
+  body[2] = (flags >>> 8) & 0xff;
+  body[3] = flags & 0xff;
+  body.set(payload, 4);
+  return makeIsoBox(type, body);
+}
+
+export function makeUuidBox(uuid: Uint8Array, payload: Uint8Array): Uint8Array {
+  return makeIsoBox('uuid', concatBytes([uuid, payload]));
+}
+
+function makeDataAtom(text: string): Uint8Array {
+  const textBytes = asciiBytes(text);
+  const body = new Uint8Array(8 + textBytes.length);
+  new DataView(body.buffer).setUint32(0, 1, false); // UTF-8 type = 1
+  body.set(textBytes, 8);
+  return makeIsoBox('data', body);
+}
+
+export function makeItunesMetaBox(
+  atoms: Array<{ fourCC: string; value: string }>,
+  fullBox = true,
+): Uint8Array {
+  const hdlr = makeIsoFullBox(
+    'hdlr',
+    0,
+    0,
+    concatBytes([new Uint8Array(4), asciiBytes('mdir'), asciiBytes('appl'), new Uint8Array(9)]),
+  );
+  const ilstChildren = atoms.map((a) => makeIsoBox(a.fourCC, makeDataAtom(a.value)));
+  const ilst = makeIsoBox('ilst', concatBytes(ilstChildren));
+  const inner = concatBytes([hdlr, ilst]);
+  return fullBox ? makeIsoFullBox('meta', 0, 0, inner) : makeIsoBox('meta', inner);
+}
+
+export function makeMdtaMetaBox(
+  entries: Array<{ key: string; value: string }>,
+  fullBox = true,
+): Uint8Array {
+  const hdlr = makeIsoFullBox(
+    'hdlr',
+    0,
+    0,
+    concatBytes([new Uint8Array(4), asciiBytes('mdta'), new Uint8Array(13)]),
+  );
+  const keyBoxes = entries.map((e) => makeIsoBox('mdta', asciiBytes(e.key)));
+  const keysHeader = new Uint8Array(4);
+  new DataView(keysHeader.buffer).setUint32(0, entries.length, false);
+  const keys = makeIsoFullBox('keys', 0, 0, concatBytes([keysHeader, ...keyBoxes]));
+
+  const ilstItems = entries.map((e, idx) => {
+    const data = makeDataAtom(e.value);
+    const item = new Uint8Array(8 + data.length);
+    const v = new DataView(item.buffer);
+    v.setUint32(0, item.length, false);
+    v.setUint32(4, idx + 1, false); // 1-based key index
+    item.set(data, 8);
+    return item;
+  });
+  const ilst = makeIsoBox('ilst', concatBytes(ilstItems));
+  const inner = concatBytes([hdlr, keys, ilst]);
+  return fullBox ? makeIsoFullBox('meta', 0, 0, inner) : makeIsoBox('meta', inner);
+}
+
+export function buildMp4Fixture(options?: {
+  brand?: string;
+  compatibleBrands?: string[];
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  moovFirst?: boolean;
+  useCo64?: boolean;
+  fragmented?: boolean;
+  mdatPayload?: Uint8Array;
+  topLevelBeforeMoov?: Uint8Array[];
+  topLevelAfterMdat?: Uint8Array[];
+  moovExtraBoxes?: Uint8Array[];
+  trakExtraBoxes?: Uint8Array[];
+  trailingBytes?: Uint8Array;
+}): { bytes: Uint8Array; chunkRelOffsets: number[]; mdatPayload: Uint8Array } {
+  const brand = options?.brand ?? 'isom';
+  const compat = options?.compatibleBrands ?? ['iso2', 'avc1', 'mp41'];
+  const width = options?.width ?? 1280;
+  const height = options?.height ?? 720;
+  const durationSec = options?.durationSec ?? 8;
+  const moovFirst = options?.moovFirst ?? true;
+  const mdatPayload =
+    options?.mdatPayload ??
+    new Uint8Array([
+      0xde, 0xad, 0xbe, 0xef, 0x10, 0x20, 0x30, 0x40,
+      0xaa, 0xbb, 0xcc, 0xdd, 0x55, 0x66, 0x77, 0x88,
+      0x01, 0x02, 0x03, 0x04, 0x99, 0x88, 0x77, 0x66,
+    ]);
+  // Two chunks inside mdat payload at relative offsets 0 and 12
+  const chunkRelOffsets = [0, 12];
+
+  const ftyp = makeIsoBox(
+    'ftyp',
+    concatBytes([asciiBytes(brand), new Uint8Array([0, 0, 2, 0]), ...compat.map(asciiBytes)]),
+  );
+
+  // mvhd v0 (96 bytes payload after version+flags)
+  const mvhdBody = new Uint8Array(96);
+  const mvhdView = new DataView(mvhdBody.buffer);
+  mvhdView.setUint32(8, 1000, false); // timescale = 1000
+  mvhdView.setUint32(12, durationSec * 1000, false); // duration
+  mvhdView.setUint32(92, 2, false); // next track id
+  const mvhd = makeIsoFullBox('mvhd', 0, 0, mvhdBody);
+
+  // tkhd v0 (80 bytes payload after version+flags; width/height at offsets 72 and 76 as 16.16 fixed point)
+  const tkhdBody = new Uint8Array(80);
+  const tkhdView = new DataView(tkhdBody.buffer);
+  tkhdView.setUint32(8, 1, false); // track_ID
+  tkhdView.setUint32(16, durationSec * 1000, false);
+  tkhdView.setUint32(72, (width << 16) >>> 0, false);
+  tkhdView.setUint32(76, (height << 16) >>> 0, false);
+  const tkhd = makeIsoFullBox('tkhd', 0, 3, tkhdBody);
+
+  const mdiaHdlr = makeIsoFullBox(
+    'hdlr',
+    0,
+    0,
+    concatBytes([new Uint8Array(4), asciiBytes('vide'), new Uint8Array(12), asciiBytes('VideoHandler\0')]),
+  );
+
+  const buildStcoOrCo64 = (mdatDataStart: number): Uint8Array => {
+    if (options?.useCo64) {
+      const body = new Uint8Array(4 + chunkRelOffsets.length * 8);
+      const v = new DataView(body.buffer);
+      v.setUint32(0, chunkRelOffsets.length, false);
+      chunkRelOffsets.forEach((rel, i) => {
+        const abs = BigInt(mdatDataStart + rel);
+        v.setBigUint64(4 + i * 8, abs, false);
+      });
+      return makeIsoFullBox('co64', 0, 0, body);
+    }
+    const body = new Uint8Array(4 + chunkRelOffsets.length * 4);
+    const v = new DataView(body.buffer);
+    v.setUint32(0, chunkRelOffsets.length, false);
+    chunkRelOffsets.forEach((rel, i) => {
+      v.setUint32(4 + i * 4, mdatDataStart + rel, false);
+    });
+    return makeIsoFullBox('stco', 0, 0, body);
+  };
+
+  const buildMoov = (mdatDataStart: number): Uint8Array => {
+    const stbl = makeIsoBox('stbl', buildStcoOrCo64(mdatDataStart));
+    const minf = makeIsoBox('minf', stbl);
+    const mdia = makeIsoBox('mdia', concatBytes([mdiaHdlr, minf]));
+    const trak = makeIsoBox('trak', concatBytes([tkhd, mdia, ...(options?.trakExtraBoxes ?? [])]));
+    return makeIsoBox('moov', concatBytes([mvhd, trak, ...(options?.moovExtraBoxes ?? [])]));
+  };
+
+  const mdat = makeIsoBox('mdat', mdatPayload);
+  const moof = options?.fragmented
+    ? makeIsoBox('moof', makeIsoFullBox('mfhd', 0, 0, new Uint8Array([0, 0, 0, 1])))
+    : null;
+  const beforeMoov = options?.topLevelBeforeMoov ?? [];
+  const afterMdat = options?.topLevelAfterMdat ?? [];
+
+  // Two-pass layout so stco/co64 points to the exact absolute mdat payload start
+  const dummyMoov = buildMoov(0);
+  const prefixLen = ftyp.length + beforeMoov.reduce((s, b) => s + b.length, 0);
+  let mdatHeaderOffset: number;
+  if (moovFirst) {
+    mdatHeaderOffset = prefixLen + dummyMoov.length + (moof ? moof.length : 0);
+  } else {
+    mdatHeaderOffset = prefixLen + (moof ? moof.length : 0);
+  }
+  const realMoov = buildMoov(mdatHeaderOffset + 8);
+
+  const parts: Uint8Array[] = [ftyp, ...beforeMoov];
+  if (moovFirst) {
+    parts.push(realMoov);
+    if (moof) parts.push(moof);
+    parts.push(mdat);
+  } else {
+    if (moof) parts.push(moof);
+    parts.push(mdat);
+    parts.push(realMoov);
+  }
+  parts.push(...afterMdat);
+  if (options?.trailingBytes) parts.push(options.trailingBytes);
+
+  return { bytes: concatBytes(parts), chunkRelOffsets, mdatPayload };
+}
