@@ -1,4 +1,4 @@
-# PurePixel — Lossless AI Image & Video Metadata Remover
+# PurePixel - Lossless AI Image & Video Metadata Remover
 
 **Live:** https://metadataremover.my.id
 
