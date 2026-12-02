@@ -1,0 +1,71 @@
+export type ImageFormat = 'png' | 'jpeg' | 'webp';
+
+export type MetadataCategory = 'ai' | 'other';
+
+export type MetadataKind =
+  | 'c2pa'
+  | 'iptc_ai'
+  | 'png_prompt'
+  | 'xmp'
+  | 'exif'
+  | 'iptc'
+  | 'comment'
+  | 'chunk'
+  | 'trailing';
+
+export interface MetadataEntry {
+  category: MetadataCategory;
+  kind: MetadataKind;
+  label: string;
+  summary: string;
+  rawValue: string;
+  source: string;
+  byteSize: number;
+}
+
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
+export interface InspectionReport {
+  format: ImageFormat;
+  dimensions: ImageDimensions | null;
+  fileSize: number;
+  entries: MetadataEntry[];
+  aiCount: number;
+  otherCount: number;
+  hasIccProfile: boolean;
+  iccProfileName?: string;
+  orientationWarning: boolean;
+  pixelDigest: string;
+}
+
+export interface CleanOptions {
+  keepIccProfile: boolean;
+}
+
+export interface CleanResult {
+  format: ImageFormat;
+  originalBytes: number;
+  cleanedBytes: number;
+  bytesRemoved: number;
+  output: Uint8Array;
+  outputFileName: string;
+  before: InspectionReport;
+  after: InspectionReport;
+  pixelDigestMatched: boolean;
+  iccPreserved: boolean;
+}
+
+export type ImageParseErrorCode = 'UNSUPPORTED_FORMAT' | 'CORRUPT_FILE' | 'EMPTY_FILE';
+
+export class ImageParseError extends Error {
+  readonly code: ImageParseErrorCode;
+
+  constructor(code: ImageParseErrorCode, message: string) {
+    super(message);
+    this.name = 'ImageParseError';
+    this.code = code;
+  }
+}
