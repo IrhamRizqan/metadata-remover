@@ -8,6 +8,48 @@
       name="description"
       content="Inspect and losslessly strip AI-generated image and video metadata (PNG, JPEG, WebP, MP4, MOV - C2PA, IPTC, XMP, EXIF, prompts) 100% locally in your browser without re-encoding."
     />
+    <meta
+      name="keywords"
+      content="AI metadata remover, remove C2PA metadata, strip EXIF XMP IPTC, AI image metadata cleaner, AI video metadata remover, ComfyUI metadata remover, Stable Diffusion metadata remover, Sora Veo metadata stripper"
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://metadataremover.my.id/" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://metadataremover.my.id/" />
+    <meta property="og:site_name" content="PurePixel" />
+    <meta property="og:title" content="PurePixel - Lossless AI Image & Video Metadata Remover" />
+    <meta
+      property="og:description"
+      content="Inspect and losslessly strip AI-generated image and video metadata (PNG, JPEG, WebP, MP4, MOV - C2PA, IPTC, XMP, EXIF, prompts) 100% locally in your browser without re-encoding."
+    />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="PurePixel - Lossless AI Image & Video Metadata Remover" />
+    <meta
+      name="twitter:description"
+      content="Inspect and losslessly strip AI-generated image and video metadata (PNG, JPEG, WebP, MP4, MOV) 100% locally in your browser without re-encoding."
+    />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "PurePixel",
+        "url": "https://metadataremover.my.id/",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Any",
+        "description": "100% client-side inspector and lossless metadata remover for PNG, JPEG, WebP, MP4, and MOV files. Strips C2PA Content Credentials, IPTC DigitalSourceType, XMP, EXIF, and AI generator prompts without re-encoding.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -15,7 +57,24 @@
     />
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <main>
+        <h1>PurePixel - Lossless AI Image &amp; Video Metadata Remover</h1>
+        <p>
+          Inspect and losslessly strip AI-generated metadata from PNG, JPEG, WebP, MP4, and MOV files
+          100% locally in your browser without uploading files or re-encoding pixels and video streams.
+        </p>
+        <section>
+          <h2>Supported Metadata &amp; Formats</h2>
+          <ul>
+            <li>PNG: caBX (C2PA), tEXt, zTXt, iTXt (ComfyUI, Stable Diffusion, XMP), eXIf, tIME</li>
+            <li>JPEG: APP1 (EXIF, XMP), APP11 (C2PA JUMBF), APP13 (IPTC-IIM), COM</li>
+            <li>WebP: EXIF, XMP, C2PA chunks with VP8X flag synchronization</li>
+            <li>MP4 &amp; MOV: C2PA uuid, udta, meta (QuickTime mdta/iTunes tags, ComfyUI JSON)</li>
+          </ul>
+        </section>
+      </main>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
