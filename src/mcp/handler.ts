@@ -1,5 +1,5 @@
-import { formatToMime } from '../src/core/detect';
-import { cleanMedia, inspectMedia } from '../src/core/engine';
+import { formatToMime } from '../core/detect';
+import { cleanMedia, inspectMedia } from '../core/engine';
 
 const MAX_REMOTE_FETCH_BYTES = 25 * 1024 * 1024; // 25 MB fetch cap
 const MAX_BASE64_RESPONSE_BYTES = 3 * 1024 * 1024; // Stay safely under Vercel 4.5 MB response limit

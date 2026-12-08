@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { GET, OPTIONS, POST } from '../api/mcp';
+import { GET, OPTIONS, POST } from '../src/mcp/handler';
 import { asciiBytes, buildPngFixture } from './fixtures';
 
 function encodeBase64(bytes: Uint8Array): string {
