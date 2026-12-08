@@ -57,6 +57,27 @@ export async function inspectMedia(input: ByteSource | Uint8Array | Blob): Promi
   }
 }
 
+function resolveStripUnitIds(
+  before: InspectionReport,
+  selectedIds?: string[],
+): Set<string> | undefined {
+  if (selectedIds === undefined) return undefined;
+  const selected = new Set(selectedIds);
+  const unitIds = new Set<string>();
+  for (const entry of before.entries) {
+    if (!entry.unitId) continue;
+    if (selected.has(entry.unitId) || (entry.id && selected.has(entry.id))) {
+      unitIds.add(entry.unitId);
+    }
+  }
+  for (const id of selectedIds) {
+    if (!id.includes('#')) {
+      unitIds.add(id);
+    }
+  }
+  return unitIds;
+}
+
 export async function cleanMedia(
   input: ByteSource | Uint8Array | Blob,
   options: CleanOptions,
@@ -64,9 +85,10 @@ export async function cleanMedia(
 ): Promise<CleanResult> {
   const source = toByteSource(input);
   const before = await inspectMedia(source);
+  const stripUnitIds = resolveStripUnitIds(before, options.selectedIds);
 
   if (isVideoFormat(before.format)) {
-    const outputBlob = await stripMp4(source, before.format);
+    const outputBlob = await stripMp4(source, before.format, stripUnitIds);
     const after = await inspectMp4(new BlobByteSource(outputBlob), before.format);
     return {
       format: before.format,
@@ -88,13 +110,13 @@ export async function cleanMedia(
   let output: Uint8Array;
   switch (before.format) {
     case 'png':
-      output = stripPng(fullBytes, options);
+      output = stripPng(fullBytes, options, stripUnitIds);
       break;
     case 'jpeg':
-      output = stripJpeg(fullBytes, options);
+      output = stripJpeg(fullBytes, options, stripUnitIds);
       break;
     case 'webp':
-      output = stripWebp(fullBytes, options);
+      output = stripWebp(fullBytes, options, stripUnitIds);
       break;
   }
 

@@ -17,6 +17,8 @@ export type MetadataKind =
   | 'trailing';
 
 export interface MetadataEntry {
+  id?: string;
+  unitId?: string;
   category: MetadataCategory;
   kind: MetadataKind;
   label: string;
@@ -48,6 +50,8 @@ export interface InspectionReport {
 
 export interface CleanOptions {
   keepIccProfile: boolean;
+  /** Optional list of entry `id` or `unitId` values to strip. When omitted, all metadata is stripped. */
+  selectedIds?: string[];
 }
 
 export interface CleanResult {

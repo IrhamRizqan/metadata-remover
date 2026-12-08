@@ -16,6 +16,7 @@ export interface FileItem {
   cleanResult: CleanResult | null;
   errorMessage: string | null;
   detailsOpen: boolean;
+  selectedUnitIds: string[];
 }
 
 export interface AppSettings {
@@ -125,6 +126,7 @@ export class AppStore {
         cleanResult: null,
         errorMessage: entry.readError ?? null,
         detailsOpen: false,
+        selectedUnitIds: [],
       };
       this.items.push(item);
       if (!entry.readError) {
@@ -151,6 +153,9 @@ export class AppStore {
       if (!this.items.includes(item)) return;
 
       item.report = report;
+      item.selectedUnitIds = Array.from(
+        new Set(report.entries.map((e) => e.unitId).filter((u): u is string => Boolean(u))),
+      );
       item.status = 'ready';
 
       const blobForPreview =
@@ -188,13 +193,14 @@ export class AppStore {
     }
 
     const keepIccSnapshot = this.settings.keepIccProfile;
+    const selectedSnapshot = item.report ? [...item.selectedUnitIds] : undefined;
     item.status = 'cleaning';
     this.emit();
 
     try {
       const result = await cleanMedia(
         item.source,
-        { keepIccProfile: keepIccSnapshot },
+        { keepIccProfile: keepIccSnapshot, selectedIds: selectedSnapshot },
         item.fileName,
       );
       if (!this.items.includes(item)) return null;
@@ -257,6 +263,49 @@ export class AppStore {
     const item = this.items.find((it) => it.id === id);
     if (!item) return;
     item.detailsOpen = !item.detailsOpen;
+    this.emit();
+  }
+
+  toggleUnitSelection(id: string, unitId: string): void {
+    const item = this.items.find((it) => it.id === id);
+    if (!item || !item.report) return;
+    const set = new Set(item.selectedUnitIds);
+    if (set.has(unitId)) {
+      set.delete(unitId);
+    } else {
+      set.add(unitId);
+    }
+    item.selectedUnitIds = Array.from(set);
+    if (item.status === 'cleaned') {
+      item.cleanResult = null;
+      item.status = 'ready';
+    }
+    this.emit();
+  }
+
+  setUnitSelectionPreset(id: string, preset: 'all' | 'ai' | 'none'): void {
+    const item = this.items.find((it) => it.id === id);
+    if (!item || !item.report) return;
+    if (preset === 'none') {
+      item.selectedUnitIds = [];
+    } else if (preset === 'ai') {
+      item.selectedUnitIds = Array.from(
+        new Set(
+          item.report.entries
+            .filter((e) => e.category === 'ai')
+            .map((e) => e.unitId)
+            .filter((u): u is string => Boolean(u)),
+        ),
+      );
+    } else {
+      item.selectedUnitIds = Array.from(
+        new Set(item.report.entries.map((e) => e.unitId).filter((u): u is string => Boolean(u))),
+      );
+    }
+    if (item.status === 'cleaned') {
+      item.cleanResult = null;
+      item.status = 'ready';
+    }
     this.emit();
   }
 

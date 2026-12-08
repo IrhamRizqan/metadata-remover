@@ -4,6 +4,7 @@ import {
   classifyPngTextChunk,
   classifyXmpResult,
   createC2paEntry,
+  pushTaggedEntries,
 } from './classifier';
 import { PNG_SIGNATURE, readDimensions } from './detect';
 import { parseExif } from './exif';
@@ -117,7 +118,9 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
   let iccProfileName: string | undefined;
   let orientationWarning = false;
 
-  for (const chunk of chunks) {
+  for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+    const chunk = chunks[chunkIdx];
+    const unitId = `png:chunk:${chunkIdx}`;
     if (chunk.type === 'IDAT' || chunk.type === 'fdAT') {
       pixelPayloads.push(chunk.data);
       continue;
@@ -141,17 +144,19 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
     if (chunk.type === 'caBX') {
       const c2pa = parseC2pa(chunk.data);
       if (c2pa.isC2pa) {
-        entries.push(createC2paEntry(c2pa, 'PNG caBX', totalSize));
+        pushTaggedEntries(entries, unitId, [createC2paEntry(c2pa, 'PNG caBX', totalSize)]);
       } else {
-        entries.push({
-          category: 'ai',
-          kind: 'c2pa',
-          label: 'C2PA Content Credentials',
-          summary: `PNG caBX credentials chunk (${totalSize} bytes)`,
-          rawValue: `PNG caBX chunk (${totalSize} bytes)`,
-          source: 'PNG caBX',
-          byteSize: totalSize,
-        });
+        pushTaggedEntries(entries, unitId, [
+          {
+            category: 'ai',
+            kind: 'c2pa',
+            label: 'C2PA Content Credentials',
+            summary: `PNG caBX credentials chunk (${totalSize} bytes)`,
+            rawValue: `PNG caBX chunk (${totalSize} bytes)`,
+            source: 'PNG caBX',
+            byteSize: totalSize,
+          },
+        ]);
       }
       continue;
     }
@@ -160,7 +165,7 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
       const nullIdx = findNullByte(chunk.data);
       const keyword = nullIdx >= 0 ? latin1Decoder.decode(chunk.data.subarray(0, nullIdx)) : 'tEXt';
       const text = nullIdx >= 0 ? latin1Decoder.decode(chunk.data.subarray(nullIdx + 1)) : '';
-      entries.push(classifyPngTextChunk(keyword, text, 'PNG tEXt', totalSize));
+      pushTaggedEntries(entries, unitId, [classifyPngTextChunk(keyword, text, 'PNG tEXt', totalSize)]);
       continue;
     }
 
@@ -172,7 +177,7 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
         const inflated = await inflateZlib(chunk.data.subarray(nullIdx + 2));
         text = inflated ? latin1Decoder.decode(inflated) : '(compressed zTXt payload)';
       }
-      entries.push(classifyPngTextChunk(keyword, text, 'PNG zTXt', totalSize));
+      pushTaggedEntries(entries, unitId, [classifyPngTextChunk(keyword, text, 'PNG zTXt', totalSize)]);
       continue;
     }
 
@@ -193,20 +198,22 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
         }
 
         if (keyword === 'XML:com.adobe.xmp' || text.includes('<x:xmpmeta') || text.includes('<rdf:RDF')) {
-          entries.push(...classifyXmpResult(parseXmp(text), 'PNG iTXt (XMP)', totalSize));
+          pushTaggedEntries(entries, unitId, classifyXmpResult(parseXmp(text), 'PNG iTXt (XMP)', totalSize));
         } else {
-          entries.push(classifyPngTextChunk(keyword, text, 'PNG iTXt', totalSize));
+          pushTaggedEntries(entries, unitId, [classifyPngTextChunk(keyword, text, 'PNG iTXt', totalSize)]);
         }
       } else {
-        entries.push({
-          category: 'other',
-          kind: 'chunk',
-          label: 'PNG iTXt Chunk',
-          summary: `${totalSize} bytes`,
-          rawValue: `Malformed iTXt chunk (${totalSize} bytes)`,
-          source: 'PNG iTXt',
-          byteSize: totalSize,
-        });
+        pushTaggedEntries(entries, unitId, [
+          {
+            category: 'other',
+            kind: 'chunk',
+            label: 'PNG iTXt Chunk',
+            summary: `${totalSize} bytes`,
+            rawValue: `Malformed iTXt chunk (${totalSize} bytes)`,
+            source: 'PNG iTXt',
+            byteSize: totalSize,
+          },
+        ]);
       }
       continue;
     }
@@ -216,7 +223,7 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
       if (exif.orientation !== undefined && exif.orientation !== 1) {
         orientationWarning = true;
       }
-      entries.push(...classifyExifResult(exif, 'PNG eXIf', totalSize));
+      pushTaggedEntries(entries, unitId, classifyExifResult(exif, 'PNG eXIf', totalSize));
       continue;
     }
 
@@ -229,41 +236,47 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
       const min = String(chunk.data[5]).padStart(2, '0');
       const sec = String(chunk.data[6]).padStart(2, '0');
       const stamp = `${year}-${mon}-${day} ${hr}:${min}:${sec} UTC`;
-      entries.push({
-        category: 'other',
-        kind: 'chunk',
-        label: 'PNG Modification Time (tIME)',
-        summary: stamp,
-        rawValue: `tIME: ${stamp}`,
-        source: 'PNG tIME',
-        byteSize: totalSize,
-      });
+      pushTaggedEntries(entries, unitId, [
+        {
+          category: 'other',
+          kind: 'chunk',
+          label: 'PNG Modification Time (tIME)',
+          summary: stamp,
+          rawValue: `tIME: ${stamp}`,
+          source: 'PNG tIME',
+          byteSize: totalSize,
+        },
+      ]);
       continue;
     }
 
-    entries.push({
-      category: 'other',
-      kind: 'chunk',
-      label: `PNG Ancillary Chunk (${chunk.type})`,
-      summary: `${totalSize} bytes`,
-      rawValue: `PNG chunk ${chunk.type} (${totalSize} bytes)`,
-      source: `PNG ${chunk.type}`,
-      byteSize: totalSize,
-    });
+    pushTaggedEntries(entries, unitId, [
+      {
+        category: 'other',
+        kind: 'chunk',
+        label: `PNG Ancillary Chunk (${chunk.type})`,
+        summary: `${totalSize} bytes`,
+        rawValue: `PNG chunk ${chunk.type} (${totalSize} bytes)`,
+        source: `PNG ${chunk.type}`,
+        byteSize: totalSize,
+      },
+    ]);
   }
 
   const lastChunk = chunks[chunks.length - 1];
   if (lastChunk && lastChunk.end < bytes.length) {
     const trailingBytes = bytes.length - lastChunk.end;
-    entries.push({
-      category: 'other',
-      kind: 'trailing',
-      label: 'Trailing Data After IEND',
-      summary: `${trailingBytes} trailing bytes`,
-      rawValue: `${trailingBytes} bytes appended after PNG IEND chunk`,
-      source: 'PNG Post-IEND',
-      byteSize: trailingBytes,
-    });
+    pushTaggedEntries(entries, 'png:trailing', [
+      {
+        category: 'other',
+        kind: 'trailing',
+        label: 'Trailing Data After IEND',
+        summary: `${trailingBytes} trailing bytes`,
+        rawValue: `${trailingBytes} bytes appended after PNG IEND chunk`,
+        source: 'PNG Post-IEND',
+        byteSize: trailingBytes,
+      },
+    ]);
   }
 
   const aiCount = entries.filter((e) => e.category === 'ai').length;
@@ -284,22 +297,36 @@ export async function inspectPng(bytes: Uint8Array): Promise<InspectionReport> {
   };
 }
 
-export function stripPng(bytes: Uint8Array, options: CleanOptions): Uint8Array {
+export function stripPng(
+  bytes: Uint8Array,
+  options: CleanOptions,
+  stripUnitIds?: Set<string>,
+): Uint8Array {
   const chunks = parsePngChunks(bytes);
   const kept: Uint8Array[] = [bytes.subarray(0, 8)];
   let totalLength = 8;
 
-  for (const chunk of chunks) {
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    const isSafe = chunk.isCritical || SAFE_ANCILLARY_CHUNKS.has(chunk.type);
     const keepChunk =
-      chunk.isCritical ||
-      SAFE_ANCILLARY_CHUNKS.has(chunk.type) ||
-      (chunk.type === 'iCCP' && options.keepIccProfile);
+      isSafe ||
+      (chunk.type === 'iCCP'
+        ? options.keepIccProfile
+        : stripUnitIds !== undefined && !stripUnitIds.has(`png:chunk:${i}`));
 
     if (keepChunk) {
       const slice = bytes.subarray(chunk.start, chunk.end);
       kept.push(slice);
       totalLength += slice.length;
     }
+  }
+
+  const lastChunk = chunks[chunks.length - 1];
+  if (stripUnitIds !== undefined && !stripUnitIds.has('png:trailing') && lastChunk && lastChunk.end < bytes.length) {
+    const trailing = bytes.subarray(lastChunk.end);
+    kept.push(trailing);
+    totalLength += trailing.length;
   }
 
   const output = new Uint8Array(totalLength);

@@ -469,6 +469,38 @@ body {
   gap: 12px;
 }
 
+.drawer-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-toolbar-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.drawer-presets {
+  display: flex;
+  gap: 6px;
+}
+
+.entry-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.entry-check input[type='checkbox'] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
 .drawer-group-title {
   margin: 0 0 6px;
   font-size: 0.74rem;

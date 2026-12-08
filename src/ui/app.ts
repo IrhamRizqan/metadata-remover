@@ -37,7 +37,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function renderEntryList(title: string, entries: MetadataEntry[]): HTMLElement {
+function renderEntryList(
+  title: string,
+  entries: MetadataEntry[],
+  selectedSet: Set<string>,
+  onToggleUnit: (unitId: string) => void,
+): HTMLElement {
   const group = el('div');
   group.appendChild(el('h4', 'drawer-group-title', title));
   const list = el('div', 'entry-list');
@@ -45,7 +50,20 @@ function renderEntryList(title: string, entries: MetadataEntry[]): HTMLElement {
   for (const entry of entries) {
     const item = el('div', 'entry-item');
     const head = el('div', 'entry-head');
-    head.appendChild(el('span', 'entry-label', entry.label));
+    if (entry.unitId) {
+      const labelWrap = document.createElement('label');
+      labelWrap.className = 'entry-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = selectedSet.has(entry.unitId);
+      const uid = entry.unitId;
+      cb.addEventListener('change', () => onToggleUnit(uid));
+      labelWrap.appendChild(cb);
+      labelWrap.appendChild(el('span', 'entry-label', entry.label));
+      head.appendChild(labelWrap);
+    } else {
+      head.appendChild(el('span', 'entry-label', entry.label));
+    }
     head.appendChild(el('span', 'entry-source', `${entry.source} · ${formatBytes(entry.byteSize)}`));
     item.appendChild(head);
 
@@ -271,14 +289,37 @@ function renderCard(item: FileItem, store: AppStore, thumbCache: ThumbCache): HT
   // Collapsible metadata details drawer
   if (item.detailsOpen && item.report && item.report.entries.length > 0) {
     const drawer = el('div', 'drawer');
+    const selectedSet = new Set(item.selectedUnitIds);
+    const onToggleUnit = (unitId: string) => store.toggleUnitSelection(item.id, unitId);
+
+    const toolbar = el('div', 'drawer-toolbar');
+    toolbar.appendChild(
+      el('span', 'drawer-toolbar-label', `Selected for removal (${selectedSet.size} unit${selectedSet.size === 1 ? '' : 's'}):`),
+    );
+    const presetBtns = el('div', 'drawer-presets');
+    for (const [preset, label] of [
+      ['all', 'All'],
+      ['ai', 'AI only'],
+      ['none', 'None'],
+    ] as const) {
+      const btn = el('button', 'btn btn-xs', label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => store.setUnitSelectionPreset(item.id, preset));
+      presetBtns.appendChild(btn);
+    }
+    toolbar.appendChild(presetBtns);
+    drawer.appendChild(toolbar);
+
     const aiEntries = item.report.entries.filter((e) => e.category === 'ai');
     const otherEntries = item.report.entries.filter((e) => e.category === 'other');
 
     if (aiEntries.length > 0) {
-      drawer.appendChild(renderEntryList(`AI Traces (${aiEntries.length})`, aiEntries));
+      drawer.appendChild(renderEntryList(`AI Traces (${aiEntries.length})`, aiEntries, selectedSet, onToggleUnit));
     }
     if (otherEntries.length > 0) {
-      drawer.appendChild(renderEntryList(`Other Metadata (${otherEntries.length})`, otherEntries));
+      drawer.appendChild(
+        renderEntryList(`Other Metadata (${otherEntries.length})`, otherEntries, selectedSet, onToggleUnit),
+      );
     }
     card.appendChild(drawer);
   }

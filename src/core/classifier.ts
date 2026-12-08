@@ -1,6 +1,16 @@
 import type { C2paParseResult } from './c2pa';
 import type { ExifParseResult } from './exif';
 import type { MetadataEntry } from './types';
+
+export function pushTaggedEntries(target: MetadataEntry[], unitId: string, items: MetadataEntry[]): void {
+  for (let i = 0; i < items.length; i++) {
+    target.push({
+      ...items[i],
+      unitId,
+      id: `${unitId}#${i}`,
+    });
+  }
+}
 import type { XmpParseResult } from './xmp';
 
 const AI_SIGNATURE_PATTERNS: RegExp[] = [

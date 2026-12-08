@@ -528,6 +528,16 @@ function isNonZeroFreeBox(buf: Uint8Array, box: BoxSpan): boolean {
   return false;
 }
 
+function tagEntriesFrom(entries: MetadataEntry[], startIndex: number, unitId: string): void {
+  for (let i = startIndex; i < entries.length; i++) {
+    entries[i] = {
+      ...entries[i],
+      unitId,
+      id: `${unitId}#${i - startIndex}`,
+    };
+  }
+}
+
 export async function inspectMp4(source: ByteSource, format: VideoFormat): Promise<InspectionReport> {
   const { boxes, trailingBytes } = await scanTopLevelBoxes(source);
   const entries: MetadataEntry[] = [];
@@ -553,26 +563,34 @@ export async function inspectMp4(source: ByteSource, format: VideoFormat): Promi
       const moovChildren = parseChildBoxes(moovBytes, box.headerSize, moovBytes.length);
 
       for (const child of moovChildren) {
+        const beforeLen = entries.length;
         if (child.type === 'mvhd') {
           durationSeconds = readMvhdDuration(moovBytes, child);
         } else if (child.type === 'udta') {
           inspectUdtaBox(moovBytes, child, `${prefix} moov/udta`, entries);
+          tagEntriesFrom(entries, beforeLen, `mp4:moov:${child.start}`);
         } else if (child.type === 'meta') {
           inspectMetaBox(moovBytes, child, `${prefix} moov/meta`, entries);
+          tagEntriesFrom(entries, beforeLen, `mp4:moov:${child.start}`);
         } else if (child.type === 'uuid') {
           inspectUuidBox(moovBytes, child, `${prefix} moov/uuid`, entries);
+          tagEntriesFrom(entries, beforeLen, `mp4:moov:${child.start}`);
         } else if (child.type === 'trak') {
           if (!dimensions) {
             dimensions = readTrakVideoDimensions(moovBytes, child);
           }
           const trakChildren = parseChildBoxes(moovBytes, child.start + child.headerSize, child.end);
           for (const tc of trakChildren) {
+            const trakBefore = entries.length;
             if (tc.type === 'udta') {
               inspectUdtaBox(moovBytes, tc, `${prefix} trak/udta`, entries);
+              tagEntriesFrom(entries, trakBefore, `mp4:trak:${child.start}:${tc.start}`);
             } else if (tc.type === 'meta') {
               inspectMetaBox(moovBytes, tc, `${prefix} trak/meta`, entries);
+              tagEntriesFrom(entries, trakBefore, `mp4:trak:${child.start}:${tc.start}`);
             } else if (tc.type === 'uuid') {
               inspectUuidBox(moovBytes, tc, `${prefix} trak/uuid`, entries);
+              tagEntriesFrom(entries, trakBefore, `mp4:trak:${child.start}:${tc.start}`);
             }
           }
         }
@@ -586,6 +604,7 @@ export async function inspectMp4(source: ByteSource, format: VideoFormat): Promi
       }
       const boxBytes = await source.sliceBytes(box.start, box.end);
       const localBox: BoxSpan = { type: box.type, start: 0, end: boxBytes.length, headerSize: box.headerSize };
+      const beforeLen = entries.length;
       if (box.type === 'uuid') {
         inspectUuidBox(boxBytes, localBox, `${prefix} uuid`, entries);
       } else if (box.type === 'meta') {
@@ -593,6 +612,7 @@ export async function inspectMp4(source: ByteSource, format: VideoFormat): Promi
       } else {
         inspectUdtaBox(boxBytes, localBox, `${prefix} udta`, entries);
       }
+      tagEntriesFrom(entries, beforeLen, `mp4:top:${box.start}`);
       continue;
     }
 
@@ -602,13 +622,16 @@ export async function inspectMp4(source: ByteSource, format: VideoFormat): Promi
       if (isNonZeroFreeBox(boxBytes, localBox)) {
         const preview = utf8Decoder.decode(boxBytes.subarray(box.headerSize, Math.min(boxBytes.length, 2048))).trim();
         if (isAiSignature(preview)) {
+          const beforeLen = entries.length;
           entries.push(classifyVideoTag(box.type, preview, `${prefix} ${box.type}`, size));
+          tagEntriesFrom(entries, beforeLen, `mp4:top:${box.start}`);
         }
       }
     }
   }
 
   if (trailingBytes > 0) {
+    const beforeLen = entries.length;
     entries.push({
       category: 'other',
       kind: 'trailing',
@@ -618,6 +641,7 @@ export async function inspectMp4(source: ByteSource, format: VideoFormat): Promi
       source: `${prefix} Post-Box`,
       byteSize: trailingBytes,
     });
+    tagEntriesFrom(entries, beforeLen, 'mp4:trailing');
   }
 
   const aiCount = entries.filter((e) => e.category === 'ai').length;
@@ -726,12 +750,19 @@ function wrapContainerBox(type: string, childSlices: Uint8Array[]): Uint8Array<A
   return out;
 }
 
-function rebuildMoovBytes(moovBytes: Uint8Array, moovHeaderSize: number): Uint8Array<ArrayBuffer> {
+function rebuildMoovBytes(
+  moovBytes: Uint8Array,
+  moovHeaderSize: number,
+  stripUnitIds?: Set<string>,
+): Uint8Array<ArrayBuffer> {
   const moovChildren = parseChildBoxes(moovBytes, moovHeaderSize, moovBytes.length);
   const keptMoovParts: Uint8Array[] = [];
 
   for (const child of moovChildren) {
-    if (STRIP_MOOV_CHILD_TYPES.has(child.type)) {
+    if (
+      STRIP_MOOV_CHILD_TYPES.has(child.type) &&
+      (stripUnitIds === undefined || stripUnitIds.has(`mp4:moov:${child.start}`))
+    ) {
       continue;
     }
     if (child.type === 'trak') {
@@ -739,7 +770,10 @@ function rebuildMoovBytes(moovBytes: Uint8Array, moovHeaderSize: number): Uint8A
       const keptTrakParts: Uint8Array[] = [];
       let strippedAny = false;
       for (const tc of trakChildren) {
-        if (STRIP_MOOV_CHILD_TYPES.has(tc.type)) {
+        if (
+          STRIP_MOOV_CHILD_TYPES.has(tc.type) &&
+          (stripUnitIds === undefined || stripUnitIds.has(`mp4:trak:${child.start}:${tc.start}`))
+        ) {
           strippedAny = true;
           continue;
         }
@@ -756,20 +790,30 @@ function rebuildMoovBytes(moovBytes: Uint8Array, moovHeaderSize: number): Uint8A
   return wrapContainerBox('moov', keptMoovParts);
 }
 
-function zeroFillMoovInPlace(moovBytes: Uint8Array, moovHeaderSize: number): Uint8Array<ArrayBuffer> {
+function zeroFillMoovInPlace(
+  moovBytes: Uint8Array,
+  moovHeaderSize: number,
+  stripUnitIds?: Set<string>,
+): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(moovBytes.byteLength);
   out.set(moovBytes);
   const moovChildren = parseChildBoxes(out, moovHeaderSize, out.length);
 
   for (const child of moovChildren) {
-    if (STRIP_MOOV_CHILD_TYPES.has(child.type)) {
+    if (
+      STRIP_MOOV_CHILD_TYPES.has(child.type) &&
+      (stripUnitIds === undefined || stripUnitIds.has(`mp4:moov:${child.start}`))
+    ) {
       out.set(makeZeroFreeBox(child.end - child.start), child.start);
       continue;
     }
     if (child.type === 'trak') {
       const trakChildren = parseChildBoxes(out, child.start + child.headerSize, child.end);
       for (const tc of trakChildren) {
-        if (STRIP_MOOV_CHILD_TYPES.has(tc.type)) {
+        if (
+          STRIP_MOOV_CHILD_TYPES.has(tc.type) &&
+          (stripUnitIds === undefined || stripUnitIds.has(`mp4:trak:${child.start}:${tc.start}`))
+        ) {
           out.set(makeZeroFreeBox(tc.end - tc.start), tc.start);
         }
       }
@@ -853,8 +897,12 @@ function relocateChunkOffsetsInMoov(moov: Uint8Array, relocations: MdatRelocatio
   walk(moovHeaderSize, moov.length);
 }
 
-export async function stripMp4(source: ByteSource, format: VideoFormat): Promise<Blob> {
-  const { boxes } = await scanTopLevelBoxes(source);
+export async function stripMp4(
+  source: ByteSource,
+  format: VideoFormat,
+  stripUnitIds?: Set<string>,
+): Promise<Blob> {
+  const { boxes, trailingBytes } = await scanTopLevelBoxes(source);
   const isFragmented = boxes.some((b) => FRAGMENT_BOX_TYPES.has(b.type));
 
   if (isFragmented) {
@@ -874,11 +922,14 @@ export async function stripMp4(source: ByteSource, format: VideoFormat): Promise
           throw new ImageParseError('CORRUPT_FILE', 'MP4 moov atom exceeds 64 MB safety limit.');
         }
         const moovBytes = await source.sliceBytes(box.start, box.end);
-        parts.push(zeroFillMoovInPlace(moovBytes, box.headerSize));
+        parts.push(zeroFillMoovInPlace(moovBytes, box.headerSize, stripUnitIds));
         continue;
       }
 
-      if (STRIP_TOP_LEVEL_TYPES.has(box.type)) {
+      if (
+        STRIP_TOP_LEVEL_TYPES.has(box.type) &&
+        (stripUnitIds === undefined || stripUnitIds.has(`mp4:top:${box.start}`))
+      ) {
         if (box.end <= lastFragmentEnd) {
           // Assemble using shared zero chunks so even huge pre-fragment free/uuid boxes stay low-RAM
           parts.push(...makeZeroFreeParts(size));
@@ -890,6 +941,10 @@ export async function stripMp4(source: ByteSource, format: VideoFormat): Promise
       parts.push(source.toBlobPart(box.start, box.end));
     }
 
+    if (stripUnitIds !== undefined && !stripUnitIds.has('mp4:trailing') && trailingBytes > 0) {
+      parts.push(source.toBlobPart(source.size - trailingBytes, source.size));
+    }
+
     return new Blob(parts, { type: formatToMime(format) });
   }
 
@@ -898,7 +953,10 @@ export async function stripMp4(source: ByteSource, format: VideoFormat): Promise
   const keptTopBoxes: BoxSpan[] = [];
 
   for (const box of boxes) {
-    if (STRIP_TOP_LEVEL_TYPES.has(box.type)) {
+    if (
+      STRIP_TOP_LEVEL_TYPES.has(box.type) &&
+      (stripUnitIds === undefined || stripUnitIds.has(`mp4:top:${box.start}`))
+    ) {
       continue;
     }
     if (box.type === 'moov') {
@@ -907,7 +965,7 @@ export async function stripMp4(source: ByteSource, format: VideoFormat): Promise
         throw new ImageParseError('CORRUPT_FILE', 'MP4 moov atom exceeds 64 MB safety limit.');
       }
       const moovBytes = await source.sliceBytes(box.start, box.end);
-      rebuiltMoovMap.set(box, rebuildMoovBytes(moovBytes, box.headerSize));
+      rebuiltMoovMap.set(box, rebuildMoovBytes(moovBytes, box.headerSize, stripUnitIds));
     }
     keptTopBoxes.push(box);
   }
@@ -942,6 +1000,10 @@ export async function stripMp4(source: ByteSource, format: VideoFormat): Promise
     } else {
       parts.push(source.toBlobPart(box.start, box.end));
     }
+  }
+
+  if (stripUnitIds !== undefined && !stripUnitIds.has('mp4:trailing') && trailingBytes > 0) {
+    parts.push(source.toBlobPart(source.size - trailingBytes, source.size));
   }
 
   return new Blob(parts, { type: formatToMime(format) });

@@ -5,6 +5,7 @@ import {
   classifyXmpResult,
   createC2paEntry,
   isAiSignature,
+  pushTaggedEntries,
 } from './classifier';
 import { readDimensions } from './detect';
 import { parseExif } from './exif';
@@ -173,7 +174,8 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
   let hasIccProfile = false;
   let orientationWarning = false;
 
-  for (const part of parts) {
+  for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+    const part = parts[partIdx];
     if (part.kind === 'scan') {
       scanPayloads.push(part.entropyData);
       continue;
@@ -182,6 +184,7 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
 
     const { marker, payload, start, end } = part;
     const totalSize = end - start;
+    const unitId = `jpeg:seg:${partIdx}`;
 
     if (marker === 0xe1) {
       if (startsWithAscii(payload, EXIF_PREFIX)) {
@@ -189,31 +192,35 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
         if (exif.orientation !== undefined && exif.orientation !== 1) {
           orientationWarning = true;
         }
-        entries.push(...classifyExifResult(exif, 'JPEG APP1 (EXIF)', totalSize));
+        pushTaggedEntries(entries, unitId, classifyExifResult(exif, 'JPEG APP1 (EXIF)', totalSize));
       } else if (startsWithAscii(payload, XMP_PREFIX)) {
         const xml = utf8Decoder.decode(payload.subarray(XMP_PREFIX.length));
-        entries.push(...classifyXmpResult(parseXmp(xml), 'JPEG APP1 (XMP)', totalSize));
+        pushTaggedEntries(entries, unitId, classifyXmpResult(parseXmp(xml), 'JPEG APP1 (XMP)', totalSize));
       } else if (startsWithAscii(payload, EXTENDED_XMP_PREFIX)) {
         const preview = utf8Decoder.decode(payload.subarray(EXTENDED_XMP_PREFIX.length));
-        entries.push({
-          category: isAiSignature(preview) ? 'ai' : 'other',
-          kind: 'xmp',
-          label: 'Extended XMP Segment',
-          summary: `${totalSize} bytes of Extended XMP`,
-          rawValue: preview.slice(0, 4000),
-          source: 'JPEG APP1 (ExtendedXMP)',
-          byteSize: totalSize,
-        });
+        pushTaggedEntries(entries, unitId, [
+          {
+            category: isAiSignature(preview) ? 'ai' : 'other',
+            kind: 'xmp',
+            label: 'Extended XMP Segment',
+            summary: `${totalSize} bytes of Extended XMP`,
+            rawValue: preview.slice(0, 4000),
+            source: 'JPEG APP1 (ExtendedXMP)',
+            byteSize: totalSize,
+          },
+        ]);
       } else {
-        entries.push({
-          category: 'other',
-          kind: 'chunk',
-          label: 'JPEG APP1 Segment',
-          summary: `${totalSize} bytes`,
-          rawValue: latin1Decoder.decode(payload.subarray(0, Math.min(payload.length, 512))),
-          source: 'JPEG APP1',
-          byteSize: totalSize,
-        });
+        pushTaggedEntries(entries, unitId, [
+          {
+            category: 'other',
+            kind: 'chunk',
+            label: 'JPEG APP1 Segment',
+            summary: `${totalSize} bytes`,
+            rawValue: latin1Decoder.decode(payload.subarray(0, Math.min(payload.length, 512))),
+            source: 'JPEG APP1',
+            byteSize: totalSize,
+          },
+        ]);
       }
       continue;
     }
@@ -222,15 +229,17 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
       if (startsWithAscii(payload, ICC_PREFIX)) {
         hasIccProfile = true;
       } else {
-        entries.push({
-          category: 'other',
-          kind: 'chunk',
-          label: 'JPEG APP2 Metadata',
-          summary: `${totalSize} bytes (non-ICC APP2)`,
-          rawValue: latin1Decoder.decode(payload.subarray(0, Math.min(payload.length, 512))),
-          source: 'JPEG APP2',
-          byteSize: totalSize,
-        });
+        pushTaggedEntries(entries, unitId, [
+          {
+            category: 'other',
+            kind: 'chunk',
+            label: 'JPEG APP2 Metadata',
+            summary: `${totalSize} bytes (non-ICC APP2)`,
+            rawValue: latin1Decoder.decode(payload.subarray(0, Math.min(payload.length, 512))),
+            source: 'JPEG APP2',
+            byteSize: totalSize,
+          },
+        ]);
       }
       continue;
     }
@@ -243,21 +252,23 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
 
     if (marker === 0xed) {
       const fields = parsePhotoshopIptc(payload);
-      entries.push(...classifyIptcFields(fields, 'JPEG APP13 (IPTC)', totalSize));
+      pushTaggedEntries(entries, unitId, classifyIptcFields(fields, 'JPEG APP13 (IPTC)', totalSize));
       continue;
     }
 
     if (marker === 0xfe) {
       const text = utf8Decoder.decode(payload).trim();
-      entries.push({
-        category: isAiSignature(text) ? 'ai' : 'other',
-        kind: 'comment',
-        label: isAiSignature(text) ? 'JPEG Comment (AI Trace)' : 'JPEG Comment',
-        summary: text.length > 120 ? `${text.slice(0, 119)}…` : text || `${totalSize} bytes`,
-        rawValue: text || '(empty comment)',
-        source: 'JPEG COM',
-        byteSize: totalSize,
-      });
+      pushTaggedEntries(entries, unitId, [
+        {
+          category: isAiSignature(text) ? 'ai' : 'other',
+          kind: 'comment',
+          label: isAiSignature(text) ? 'JPEG Comment (AI Trace)' : 'JPEG Comment',
+          summary: text.length > 120 ? `${text.slice(0, 119)}…` : text || `${totalSize} bytes`,
+          rawValue: text || '(empty comment)',
+          source: 'JPEG COM',
+          byteSize: totalSize,
+        },
+      ]);
       continue;
     }
 
@@ -269,15 +280,17 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
     ) {
       const appNum = marker - 0xe0;
       const preview = utf8Decoder.decode(payload.subarray(0, Math.min(payload.length, 512)));
-      entries.push({
-        category: isAiSignature(preview) ? 'ai' : 'other',
-        kind: 'chunk',
-        label: `JPEG APP${appNum} Segment`,
-        summary: `${totalSize} bytes`,
-        rawValue: preview,
-        source: `JPEG APP${appNum}`,
-        byteSize: totalSize,
-      });
+      pushTaggedEntries(entries, unitId, [
+        {
+          category: isAiSignature(preview) ? 'ai' : 'other',
+          kind: 'chunk',
+          label: `JPEG APP${appNum} Segment`,
+          summary: `${totalSize} bytes`,
+          rawValue: preview,
+          source: `JPEG APP${appNum}`,
+          byteSize: totalSize,
+        },
+      ]);
     }
   }
 
@@ -287,30 +300,34 @@ export function inspectJpeg(bytes: Uint8Array): InspectionReport {
     const segLabel =
       app11Payloads.length > 1 ? `JPEG APP11 (${app11Payloads.length} segments)` : 'JPEG APP11';
     if (c2pa.isC2pa) {
-      entries.push(createC2paEntry(c2pa, segLabel, app11TotalBytes));
+      pushTaggedEntries(entries, 'jpeg:app11', [createC2paEntry(c2pa, segLabel, app11TotalBytes)]);
     } else {
-      entries.push({
-        category: 'other',
-        kind: 'chunk',
-        label: 'JPEG APP11 JUMBF Segment',
-        summary: `${app11TotalBytes} bytes`,
-        rawValue: `JPEG APP11 payload (${app11TotalBytes} bytes across ${app11Payloads.length} segment(s))`,
-        source: segLabel,
-        byteSize: app11TotalBytes,
-      });
+      pushTaggedEntries(entries, 'jpeg:app11', [
+        {
+          category: 'other',
+          kind: 'chunk',
+          label: 'JPEG APP11 JUMBF Segment',
+          summary: `${app11TotalBytes} bytes`,
+          rawValue: `JPEG APP11 payload (${app11TotalBytes} bytes across ${app11Payloads.length} segment(s))`,
+          source: segLabel,
+          byteSize: app11TotalBytes,
+        },
+      ]);
     }
   }
 
   if (trailingBytes > 0) {
-    entries.push({
-      category: 'other',
-      kind: 'trailing',
-      label: 'Trailing Data After EOI',
-      summary: `${trailingBytes} trailing bytes`,
-      rawValue: `${trailingBytes} bytes appended after JPEG EOI marker`,
-      source: 'JPEG Post-EOI',
-      byteSize: trailingBytes,
-    });
+    pushTaggedEntries(entries, 'jpeg:trailing', [
+      {
+        category: 'other',
+        kind: 'trailing',
+        label: 'Trailing Data After EOI',
+        summary: `${trailingBytes} trailing bytes`,
+        rawValue: `${trailingBytes} bytes appended after JPEG EOI marker`,
+        source: 'JPEG Post-EOI',
+        byteSize: trailingBytes,
+      },
+    ]);
   }
 
   const aiCount = entries.filter((e) => e.category === 'ai').length;
@@ -343,12 +360,17 @@ function shouldKeepJpegMarker(marker: number, payload: Uint8Array, options: Clea
   return true;
 }
 
-export function stripJpeg(bytes: Uint8Array, options: CleanOptions): Uint8Array {
-  const { parts } = parseJpegStructure(bytes);
+export function stripJpeg(
+  bytes: Uint8Array,
+  options: CleanOptions,
+  stripUnitIds?: Set<string>,
+): Uint8Array {
+  const { parts, trailingBytes } = parseJpegStructure(bytes);
   const kept: Uint8Array[] = [bytes.subarray(0, 2)]; // SOI
   let totalLength = 2;
 
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
     if (part.kind === 'scan' || part.kind === 'eoi') {
       const slice = bytes.subarray(part.start, part.end);
       kept.push(slice);
@@ -356,11 +378,24 @@ export function stripJpeg(bytes: Uint8Array, options: CleanOptions): Uint8Array 
       continue;
     }
 
-    if (shouldKeepJpegMarker(part.marker, part.payload, options)) {
+    const defaultKeep = shouldKeepJpegMarker(part.marker, part.payload, options);
+    let keep = defaultKeep;
+    if (!defaultKeep && stripUnitIds !== undefined) {
+      const unitId = part.marker === 0xeb ? 'jpeg:app11' : `jpeg:seg:${i}`;
+      keep = !stripUnitIds.has(unitId);
+    }
+
+    if (keep) {
       const slice = bytes.subarray(part.start, part.end);
       kept.push(slice);
       totalLength += slice.length;
     }
+  }
+
+  if (stripUnitIds !== undefined && !stripUnitIds.has('jpeg:trailing') && trailingBytes > 0) {
+    const trailing = bytes.subarray(bytes.length - trailingBytes);
+    kept.push(trailing);
+    totalLength += trailing.length;
   }
 
   const output = new Uint8Array(totalLength);

@@ -4,6 +4,7 @@ import {
   classifyXmpResult,
   createC2paEntry,
   isAiSignature,
+  pushTaggedEntries,
 } from './classifier';
 import { readDimensions } from './detect';
 import { parseExif } from './exif';
@@ -103,7 +104,9 @@ export function inspectWebp(bytes: Uint8Array): InspectionReport {
   let hasIccProfile = false;
   let orientationWarning = false;
 
-  for (const chunk of chunks) {
+  for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+    const chunk = chunks[chunkIdx];
+    const unitId = `webp:chunk:${chunkIdx}`;
     if (BITSTREAM_CHUNKS.has(chunk.fourCC)) {
       pixelPayloads.push(chunk.payload);
       continue;
@@ -126,56 +129,62 @@ export function inspectWebp(bytes: Uint8Array): InspectionReport {
       if (exif.orientation !== undefined && exif.orientation !== 1) {
         orientationWarning = true;
       }
-      entries.push(...classifyExifResult(exif, 'WebP EXIF', totalSize));
+      pushTaggedEntries(entries, unitId, classifyExifResult(exif, 'WebP EXIF', totalSize));
       continue;
     }
 
     if (chunk.fourCC === 'XMP ') {
       const xml = utf8Decoder.decode(chunk.payload);
-      entries.push(...classifyXmpResult(parseXmp(xml), 'WebP XMP', totalSize));
+      pushTaggedEntries(entries, unitId, classifyXmpResult(parseXmp(xml), 'WebP XMP', totalSize));
       continue;
     }
 
     if (chunk.fourCC === 'C2PA') {
       const c2pa = parseC2pa(chunk.payload);
       if (c2pa.isC2pa) {
-        entries.push(createC2paEntry(c2pa, 'WebP C2PA', totalSize));
+        pushTaggedEntries(entries, unitId, [createC2paEntry(c2pa, 'WebP C2PA', totalSize)]);
       } else {
-        entries.push({
-          category: 'ai',
-          kind: 'c2pa',
-          label: 'C2PA Content Credentials',
-          summary: `WebP C2PA chunk (${totalSize} bytes)`,
-          rawValue: `WebP C2PA chunk (${totalSize} bytes)`,
-          source: 'WebP C2PA',
-          byteSize: totalSize,
-        });
+        pushTaggedEntries(entries, unitId, [
+          {
+            category: 'ai',
+            kind: 'c2pa',
+            label: 'C2PA Content Credentials',
+            summary: `WebP C2PA chunk (${totalSize} bytes)`,
+            rawValue: `WebP C2PA chunk (${totalSize} bytes)`,
+            source: 'WebP C2PA',
+            byteSize: totalSize,
+          },
+        ]);
       }
       continue;
     }
 
     const preview = utf8Decoder.decode(chunk.payload.subarray(0, Math.min(chunk.payload.length, 512)));
-    entries.push({
-      category: isAiSignature(preview) ? 'ai' : 'other',
-      kind: 'chunk',
-      label: `WebP Chunk (${chunk.fourCC.trim()})`,
-      summary: `${totalSize} bytes`,
-      rawValue: preview || `WebP chunk ${chunk.fourCC} (${totalSize} bytes)`,
-      source: `WebP ${chunk.fourCC}`,
-      byteSize: totalSize,
-    });
+    pushTaggedEntries(entries, unitId, [
+      {
+        category: isAiSignature(preview) ? 'ai' : 'other',
+        kind: 'chunk',
+        label: `WebP Chunk (${chunk.fourCC.trim()})`,
+        summary: `${totalSize} bytes`,
+        rawValue: preview || `WebP chunk ${chunk.fourCC} (${totalSize} bytes)`,
+        source: `WebP ${chunk.fourCC}`,
+        byteSize: totalSize,
+      },
+    ]);
   }
 
   if (trailingBytes > 0) {
-    entries.push({
-      category: 'other',
-      kind: 'trailing',
-      label: 'Trailing Data After RIFF',
-      summary: `${trailingBytes} trailing bytes`,
-      rawValue: `${trailingBytes} bytes appended after WebP RIFF container`,
-      source: 'WebP Post-RIFF',
-      byteSize: trailingBytes,
-    });
+    pushTaggedEntries(entries, 'webp:trailing', [
+      {
+        category: 'other',
+        kind: 'trailing',
+        label: 'Trailing Data After RIFF',
+        summary: `${trailingBytes} trailing bytes`,
+        rawValue: `${trailingBytes} bytes appended after WebP RIFF container`,
+        source: 'WebP Post-RIFF',
+        byteSize: trailingBytes,
+      },
+    ]);
   }
 
   const aiCount = entries.filter((e) => e.category === 'ai').length;
@@ -207,13 +216,18 @@ function serializeRiffChunk(fourCC: string, payload: Uint8Array): Uint8Array {
   return out;
 }
 
-export function stripWebp(bytes: Uint8Array, options: CleanOptions): Uint8Array {
+export function stripWebp(
+  bytes: Uint8Array,
+  options: CleanOptions,
+  stripUnitIds?: Set<string>,
+): Uint8Array {
   const { chunks } = parseWebpChunks(bytes);
 
   let vp8xChunk: WebpChunkView | null = null;
   const keptNonVp8x: WebpChunkView[] = [];
 
-  for (const chunk of chunks) {
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
     if (chunk.fourCC === 'VP8X') {
       vp8xChunk = chunk;
       continue;
@@ -222,7 +236,11 @@ export function stripWebp(bytes: Uint8Array, options: CleanOptions): Uint8Array 
       keptNonVp8x.push(chunk);
       continue;
     }
-    if (chunk.fourCC === 'ICCP' && options.keepIccProfile) {
+    if (chunk.fourCC === 'ICCP') {
+      if (options.keepIccProfile) keptNonVp8x.push(chunk);
+      continue;
+    }
+    if (stripUnitIds !== undefined && !stripUnitIds.has(`webp:chunk:${i}`)) {
       keptNonVp8x.push(chunk);
     }
   }
@@ -231,12 +249,13 @@ export function stripWebp(bytes: Uint8Array, options: CleanOptions): Uint8Array 
 
   if (vp8xChunk && vp8xChunk.payload.length >= 10) {
     const updatedPayload = new Uint8Array(vp8xChunk.payload);
-    // Clear EXIF (0x08) and XMP (0x04) bits
-    updatedPayload[0] &= ~(0x08 | 0x04);
+    const hasKeptExif = keptNonVp8x.some((c) => c.fourCC === 'EXIF');
+    const hasKeptXmp = keptNonVp8x.some((c) => c.fourCC === 'XMP ');
     const hasKeptIcc = keptNonVp8x.some((c) => c.fourCC === 'ICCP');
-    if (!hasKeptIcc) {
-      updatedPayload[0] &= ~0x20; // Clear ICC flag
-    }
+
+    if (!hasKeptExif) updatedPayload[0] &= ~0x08;
+    if (!hasKeptXmp) updatedPayload[0] &= ~0x04;
+    if (!hasKeptIcc) updatedPayload[0] &= ~0x20;
 
     const isSimpleSingleFrame =
       updatedPayload[0] === 0 &&
